@@ -152,6 +152,7 @@ struct Index {
   private readonly renewClient: GatewayClient = new GatewayClient()
   private readonly discovery: LanDiscovery = new LanDiscovery()
   private readonly gate: OperationGate = new OperationGate()
+  private readonly lifecycleGate: OperationGate = new OperationGate()
   private readonly pollGate: OperationGate = new OperationGate()
   private readonly renewGate: OperationGate = new OperationGate()
   private deviceListVersion: number = 0
@@ -169,6 +170,7 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    this.lifecycleGate.next()
     try {
       const ctx: common.UIAbilityContext = this.context()
       this.settingsStore = new SettingsStore(ctx)
@@ -184,13 +186,12 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.lifecycleGate.next()
+    this.deviceListVersion += 1
     this.stopPollTimer()
     this.clearUndoTimer()
-    this.gate.next()
-    this.pollGate.next()
+    this.cancelWork()
     this.renewGate.next()
-    this.client.cancelAll()
-    this.pollClient.cancelAll()
     this.renewClient.cancelAll()
     this.discovery.cancel()
   }
@@ -204,7 +205,10 @@ struct Index {
   }
 
   private async initializeDevices(): Promise<void> {
-    await this.loadDevices()
+    const lifecycle: number = this.lifecycleGate.currentGeneration()
+    const generation: number = this.gate.currentGeneration()
+    const loaded: boolean = await this.loadDevices()
+    if (!loaded || !this.lifecycleGate.current(lifecycle) || !this.gate.current(generation)) return
     if (!this.autoConnectAttempted && this.autoConnectLast && this.currentView === 'HOME' && !this.busy) {
       this.autoConnectAttempted = true
       const target: PairedDevice | null = selectStartupDevice(this.devices, this.lastDeviceKey, Date.now())
@@ -239,18 +243,20 @@ struct Index {
     this.undoDeviceName = ''
   }
 
-  private async loadDevices(): Promise<void> {
-    if (this.store === null) return
+  private async loadDevices(): Promise<boolean> {
+    const store: DeviceStore | null = this.store
+    if (store === null) return false
     const version: number = ++this.deviceListVersion
     try {
-      const devices: PairedDevice[] = await this.store.load()
-      const pendingOrigins: string[] = await this.store.loadPendingCookieOrigins()
-      if (version === this.deviceListVersion) {
-        this.devices = devices
-        this.pendingCookieOrigins = pendingOrigins
-      }
+      const devices: PairedDevice[] = await store.load()
+      const pendingOrigins: string[] = await store.loadPendingCookieOrigins()
+      if (version !== this.deviceListVersion || store !== this.store) return false
+      this.devices = devices
+      this.pendingCookieOrigins = pendingOrigins
+      return true
     } catch (_) {
-      if (version === this.deviceListVersion) this.errorKind = 'STORAGE'
+      if (version === this.deviceListVersion && store === this.store) this.errorKind = 'STORAGE'
+      return false
     }
   }
 

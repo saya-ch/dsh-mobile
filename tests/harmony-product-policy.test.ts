@@ -1,4 +1,7 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import { runInNewContext } from 'node:vm'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { importArkts } from './harmony-arkts-loader.js'
 
 interface AppVersionModule {
@@ -428,6 +431,222 @@ describe('Harmony PairingModels management helpers', () => {
       mode, mode === 'LAN', lastConnectedAt,
     )
   }
+
+  describe('Index startup lifecycle', () => {
+    async function pageFixture() {
+      const device = makeDevice('1', 'One', originA, 'REACHABLE', Number.MAX_SAFE_INTEGER, 100)
+      const { OperationGate } = await importArkts('../apps/harmony/entry/src/main/ets/security/OperationGate.ets') as {
+        OperationGate: new () => object
+      }
+      // Run the coordinator methods directly, excluding ArkUI decorators and rendering syntax.
+      const source = readFileSync(new URL('../apps/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8')
+      const lifecycle = source.slice(source.indexOf('  private context()'), source.indexOf('  private async pair()'))
+      const connectSource = source.slice(source.indexOf('  private async connect('), source.indexOf('  private async showConnectionFailure('))
+      const begin = vi.fn()
+      const renew = vi.fn().mockRejectedValue(new Error('fixture stops at renewal'))
+      const settingsValue = settings.defaultSettings()
+      const rows = Promise.withResolvers<DeviceModel[]>()
+      const store = {
+        load: vi.fn().mockReturnValueOnce(rows.promise).mockResolvedValue([device]),
+        loadPendingCookieOrigins: vi.fn().mockResolvedValue([]),
+      }
+      const page = runInNewContext(stripTypeScriptTypes(`new class {
+        ${lifecycle}
+        ${connectSource}
+      }()`), {
+        ...pairing,
+        SettingsStore: class { static readSync() { return settingsValue } },
+        DeviceStore: function () { return store },
+        POLL_INTERVAL_MS: 15_000,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      }) as {
+        aboutToAppear(): void
+        aboutToDisappear(): void
+        initializeDevices(): Promise<void>
+        cancelWork(): void
+        loadDevices(): Promise<boolean>
+        startWork(): number
+        devices: DeviceModel[]
+        currentView: string
+        busy: boolean
+        autoConnectAttempted: boolean
+        errorKind: string
+      }
+      const client = { cancelAll() {}, begin, renew }
+      Object.assign(page, {
+        getUIContext: () => ({ getHostContext: () => ({}) }),
+        currentView: 'HOME', devices: [], busy: false, deviceListVersion: 0,
+        pollTimer: -1, undoTimer: -1, autoConnectAttempted: false,
+        gate: new OperationGate(), lifecycleGate: new OperationGate(), pollGate: new OperationGate(), renewGate: new OperationGate(),
+        client, pollClient: client, renewClient: client, discovery: { cancel() {} },
+        showConnectionFailure: async () => {},
+      })
+      const connect = vi.spyOn(page as typeof page & { connect(device: DeviceModel, auto: boolean): Promise<void> }, 'connect')
+      const initialize = vi.spyOn(page, 'initializeDevices')
+      function appear() {
+        page.aboutToAppear()
+        return initialize.mock.results.at(-1)!.value as Promise<void>
+      }
+      return { page, appear, rows, store, begin, renew, connect, settingsValue, device }
+    }
+
+    it('auto-connects once from a successful startup and not again on reappearance', async () => {
+      const { page, appear, rows, device, connect, renew, begin } = await pageFixture()
+      rows.resolve([device])
+      await appear()
+      expect(connect).toHaveBeenCalledWith(device, true)
+      expect(begin).toHaveBeenCalledTimes(1)
+      await connect.mock.results[0]!.value
+      expect(renew).toHaveBeenCalledWith(device, 1)
+      page.aboutToDisappear()
+      await appear()
+      expect(connect).toHaveBeenCalledTimes(1)
+      expect(begin).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears cancelled connection state when the component reappears', async () => {
+      const { page, appear, rows, device, connect, renew, begin } = await pageFixture()
+      const held = Promise.withResolvers<never>()
+      const entered = Promise.withResolvers<void>()
+      renew.mockImplementationOnce(() => { entered.resolve(); return held.promise })
+      rows.resolve([device])
+      await appear()
+      await entered.promise
+      expect(page.busy).toBe(true)
+      page.aboutToDisappear()
+      await appear()
+      expect(page.busy).toBe(false)
+      expect((page as unknown as { connectingName: string }).connectingName).toBe('')
+      expect((page as unknown as { autoConnecting: boolean }).autoConnecting).toBe(false)
+      expect(begin).toHaveBeenCalledTimes(1)
+      held.reject(new Error('late cancelled renewal'))
+      await connect.mock.results[0]!.value
+      expect(page.busy).toBe(false)
+    })
+
+    it('discards a device load completed after disappearance', async () => {
+      const { page, appear, rows, begin, renew, device } = await pageFixture()
+      const startup = appear()
+      page.aboutToDisappear()
+      rows.resolve([device])
+      await startup
+      expect(begin).not.toHaveBeenCalled()
+      expect(renew).not.toHaveBeenCalled()
+      expect(page.devices).toEqual([])
+      expect(page.autoConnectAttempted).toBe(false)
+    })
+
+    it('fences disappearance while pending cookie origins are still loading', async () => {
+      const { page, appear, rows, store, device, connect } = await pageFixture()
+      const pending = Promise.withResolvers<string[]>()
+      const entered = Promise.withResolvers<void>()
+      store.loadPendingCookieOrigins.mockImplementationOnce(() => { entered.resolve(); return pending.promise })
+      const startup = appear()
+      rows.resolve([device])
+      await entered.promise
+      page.aboutToDisappear()
+      pending.resolve(['https://obsolete.example'])
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+      expect(page.devices).toEqual([])
+    })
+
+    it('ignores an obsolete storage failure after disappearance', async () => {
+      const { page, appear, rows, connect } = await pageFixture()
+      const startup = appear()
+      page.aboutToDisappear()
+      page.errorKind = 'NEWER_ERROR'
+      rows.reject(new Error('old load failed'))
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+      expect(page.errorKind).toBe('NEWER_ERROR')
+    })
+
+    it('only connects from the latest appearance when the first load finishes first', async () => {
+      const { page, appear, rows, store, begin, device } = await pageFixture()
+      const latest = Promise.withResolvers<DeviceModel[]>()
+      store.load.mockReturnValueOnce(latest.promise)
+      const first = appear()
+      page.aboutToDisappear()
+      const second = appear()
+      rows.resolve([device])
+      await first
+      expect(begin).not.toHaveBeenCalled()
+      latest.resolve([device])
+      await second
+      expect(begin).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not let an older appearance overwrite a newer successful list', async () => {
+      const { page, appear, rows, store, device, connect, begin } = await pageFixture()
+      const newer = { ...device, displayName: 'Newer' }
+      store.load.mockResolvedValueOnce([newer]).mockResolvedValue([newer])
+      const first = appear()
+      const second = appear()
+      await second
+      expect(connect).toHaveBeenCalledWith(newer, true)
+      rows.resolve([device])
+      await first
+      expect(page.devices).toEqual([newer])
+      expect(begin).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not restart cancelled work after the startup load completes', async () => {
+      const { page, appear, rows, device, connect } = await pageFixture()
+      const startup = appear()
+      page.cancelWork()
+      rows.resolve([device])
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+      expect(page.autoConnectAttempted).toBe(false)
+    })
+
+    it('does not replace an intervening user operation after startup load completes', async () => {
+      const { page, appear, rows, device, connect, begin } = await pageFixture()
+      const startup = appear()
+      page.startWork()
+      page.busy = false // The user's operation can finish before the storage continuation.
+      rows.resolve([device])
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+      expect(begin).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['load', 'loadPendingCookieOrigins'] as const)('does not auto-connect from an old list after a %s failure', async (method) => {
+      const { page, appear, rows, store, begin, settingsValue, device } = await pageFixture()
+      settingsValue.autoConnectLast = false
+      rows.resolve([device])
+      await appear()
+      page.aboutToDisappear()
+      settingsValue.autoConnectLast = true
+      store[method].mockRejectedValueOnce(new Error('storage'))
+      await appear()
+      expect(page.errorKind).toBe('STORAGE')
+      expect(begin).not.toHaveBeenCalled()
+      expect(page.autoConnectAttempted).toBe(false)
+    })
+
+    it('does not auto-connect when another load supersedes startup', async () => {
+      const { page, appear, rows, store, device, connect } = await pageFixture()
+      const startup = appear()
+      store.load.mockResolvedValueOnce([device])
+      expect(await page.loadDevices()).toBe(true)
+      rows.resolve([device])
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+      expect(page.devices).toEqual([device])
+    })
+
+    it.each(['PAIR', 'SETTINGS', 'WEB'])('respects navigation to %s during startup loading', async (view) => {
+      const { page, appear, rows, device, connect } = await pageFixture()
+      const startup = appear()
+      page.currentView = view
+      rows.resolve([device])
+      await startup
+      expect(connect).not.toHaveBeenCalled()
+    })
+  })
 
   it('reorders and renames devices without mutating the input array', () => {
     const a = makeDevice('1', 'One', originA, 'REACHABLE', 10_000, 100)

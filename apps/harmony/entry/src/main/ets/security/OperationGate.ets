@@ -7,6 +7,11 @@ export class OperationGate {
     return this.generation
   }
 
+  /** Capture a fence without starting work or invalidating another operation. */
+  currentGeneration(): number {
+    return this.generation
+  }
+
   current(candidate: number): boolean {
     return candidate === this.generation
   }
