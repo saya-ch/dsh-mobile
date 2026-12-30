@@ -1,3 +1,7 @@
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.Json;
+
 namespace DshMobile.Win;
 
 /// <summary>
@@ -9,6 +13,8 @@ namespace DshMobile.Win;
 /// <paramref name="SetupChecksumUrl"/> are the installer and its SHA-256 sidecar: they are
 /// null for a release that only published the portable zip, and the update row falls back
 /// to the release page in that case instead of running something it cannot verify.
+/// <paramref name="ReleasePageUrl"/> always resolves to a safe HTTPS GitHub releases page
+/// for manual inspection or download.
 /// </remarks>
 internal sealed record WindowsRelease(
     string Tag,
@@ -16,7 +22,19 @@ internal sealed record WindowsRelease(
     string DownloadUrl,
     bool Prerelease,
     string? SetupUrl = null,
-    string? SetupChecksumUrl = null);
+    string? SetupChecksumUrl = null,
+    string ReleasePageUrl = UpdateCheck.ReleasesPage);
+
+/// <summary>Outcome of fetching and evaluating the GitHub Releases feed.</summary>
+internal enum UpdateCheckStatus
+{
+    UpToDate,
+    UpdateAvailable,
+    InvalidPayload,
+}
+
+/// <summary>Result of checking for a newer Windows client release.</summary>
+internal sealed record UpdateCheckResult(UpdateCheckStatus Status, WindowsRelease? Release = null);
 
 /// <summary>
 /// Compares release versions and picks the newest <c>windows-v*</c> GitHub release.
@@ -30,11 +48,15 @@ internal sealed record WindowsRelease(
 /// </remarks>
 internal static class UpdateCheck
 {
-    internal const string ReleasesApi = "https://api.github.com/repos/saya-ch/dsh-mobile/releases";
+    internal const string ReleasesApi = "https://api.github.com/repos/saya-ch/dsh-mobile/releases?per_page=100";
 
     internal const string TagPrefix = "windows-v";
 
     internal const string ReleasesPage = "https://github.com/saya-ch/dsh-mobile/releases";
+
+    internal const int MaxReleasePages = 5;
+
+    private const string ReleasePagePrefix = "https://github.com/saya-ch/dsh-mobile/releases/";
 
     /// <summary>Extract the version from a release tag, or null when it is not ours.</summary>
     internal static string? ParseTagVersion(string? tag)
@@ -45,6 +67,9 @@ internal static class UpdateCheck
         var version = trimmed[TagPrefix.Length..].Trim();
         return version.Length == 0 ? null : version;
     }
+
+    /// <summary>Whether <paramref name="version"/> carries a SemVer prerelease suffix.</summary>
+    internal static bool IsPrereleaseVersion(string? version) => ParseVersion(version).Prerelease.Length > 0;
 
     /// <summary>Split into numeric core and prerelease identifiers.</summary>
     internal static (int[] Core, string[] Prerelease) ParseVersion(string? version)
@@ -106,41 +131,174 @@ internal static class UpdateCheck
     }
 
     /// <summary>
-    /// Pick the newest published <c>windows-v*</c> release newer than
-    /// <paramref name="currentVersion"/>. Returns null when the client is up to date,
-    /// when the payload is unusable, or when no client release exists yet.
+    /// Parse a GitHub RFC 5988 <c>Link</c> header and return the <c>rel="next"</c> URL when
+    /// it points to <c>https://api.github.com/</c>.
     /// </summary>
-    internal static WindowsRelease? SelectLatest(string? releasesJson, string? currentVersion)
+    internal static string? ParseNextPageUrl(string? linkHeader)
     {
-        if (string.IsNullOrWhiteSpace(releasesJson)) return null;
-        WindowsRelease? best = null;
+        if (string.IsNullOrWhiteSpace(linkHeader)) return null;
+        foreach (var part in linkHeader.Split(','))
+        {
+            var segments = part.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length < 2) continue;
+            var urlToken = segments[0];
+            if (!urlToken.StartsWith('<') || !urlToken.EndsWith('>')) continue;
+            var isNext = false;
+            for (var index = 1; index < segments.Length; index++)
+            {
+                if (string.Equals(segments[index], "rel=\"next\"", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(segments[index], "rel=next", StringComparison.OrdinalIgnoreCase))
+                {
+                    isNext = true;
+                    break;
+                }
+            }
+            if (!isNext) continue;
+            var candidate = urlToken[1..^1].Trim();
+            if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase))
+            {
+                return uri.ToString();
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Restrict the human-facing release page URL to this repository's HTTPS Releases tree.
+    /// </summary>
+    internal static string ValidateReleasePageUrl(string? htmlUrl)
+    {
+        if (string.IsNullOrWhiteSpace(htmlUrl)) return ReleasesPage;
+        var trimmed = htmlUrl.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return ReleasesPage;
+        }
+        var normalized = uri.ToString();
+        return normalized.Equals(ReleasesPage, StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith(ReleasePagePrefix, StringComparison.OrdinalIgnoreCase)
+            ? normalized
+            : ReleasesPage;
+    }
+
+    /// <summary>
+    /// Parse one page of the GitHub Releases JSON array into candidate Windows releases.
+    /// Returns false when the payload is empty, malformed JSON, or not a JSON array.
+    /// </summary>
+    internal static bool TryParsePage(string? releasesJson, out List<WindowsRelease> releases)
+    {
+        releases = [];
+        if (string.IsNullOrWhiteSpace(releasesJson)) return false;
         try
         {
-            using var document = System.Text.Json.JsonDocument.Parse(releasesJson);
-            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+            using var document = JsonDocument.Parse(releasesJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
             foreach (var release in document.RootElement.EnumerateArray())
             {
-                if (release.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                if (release.ValueKind != JsonValueKind.Object) continue;
                 // A draft is not published, so it must never be offered.
-                if (release.TryGetProperty("draft", out var draft) && draft.ValueKind == System.Text.Json.JsonValueKind.True)
+                if (release.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True)
                     continue;
                 if (!release.TryGetProperty("tag_name", out var tagElement) ||
-                    tagElement.ValueKind != System.Text.Json.JsonValueKind.String)
+                    tagElement.ValueKind != JsonValueKind.String)
                     continue;
                 var tag = tagElement.GetString() ?? string.Empty;
                 var version = ParseTagVersion(tag);
                 if (version is null) continue;
-                var prerelease = release.TryGetProperty("prerelease", out var pre) &&
-                                 pre.ValueKind == System.Text.Json.JsonValueKind.True;
+                var prerelease = (release.TryGetProperty("prerelease", out var pre) &&
+                                  pre.ValueKind == JsonValueKind.True) ||
+                                 IsPrereleaseVersion(version);
                 var links = CollectAssets(release);
-                var url = links.Zip ?? links.Setup ?? PageUrl(release) ?? ReleasesPage;
-                var candidate = new WindowsRelease(tag, version, url, prerelease, links.Setup, links.Checksum);
+                var pageUrl = PageUrl(release);
+                var releasePageUrl = ValidateReleasePageUrl(pageUrl);
+                var url = links.Zip ?? links.Setup ?? releasePageUrl;
+                releases.Add(new WindowsRelease(tag, version, url, prerelease, links.Setup, links.Checksum, releasePageUrl));
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Pick the newest published <c>windows-v*</c> release newer than
+    /// <paramref name="currentVersion"/>. Returns null when the client is up to date,
+    /// when the payload is unusable, or when no qualifying client release exists yet.
+    /// </summary>
+    internal static WindowsRelease? SelectLatest(
+        string? releasesJson,
+        string? currentVersion,
+        bool? includePrereleases = null)
+    {
+        if (!TryParsePage(releasesJson, out var releases)) return null;
+        return SelectBestCandidate(releases, currentVersion, includePrereleases ?? IsPrereleaseVersion(currentVersion));
+    }
+
+    /// <summary>
+    /// Fetch up to <paramref name="maxPages"/> pages from the GitHub Releases API, stopping
+    /// once a page yields a qualifying <c>windows-v*</c> release so normal checks use one request.
+    /// </summary>
+    internal static async Task<UpdateCheckResult> FetchLatestAsync(
+        HttpClient client,
+        string? currentVersion,
+        CancellationToken ct,
+        bool? includePrereleases = null,
+        int maxPages = MaxReleasePages)
+    {
+        var allowPrereleases = includePrereleases ?? IsPrereleaseVersion(currentVersion);
+        var nextUrl = ReleasesApi;
+        WindowsRelease? best = null;
+        var limit = Math.Max(1, maxPages);
+
+        for (var page = 0; page < limit && !string.IsNullOrEmpty(nextUrl); page++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, nextUrl);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!TryParsePage(json, out var pageReleases))
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.InvalidPayload);
+            }
+
+            var foundQualifyingOnPage = false;
+            foreach (var candidate in pageReleases)
+            {
+                if (!allowPrereleases && candidate.Prerelease) continue;
+                foundQualifyingOnPage = true;
                 if (best is null || IsNewer(candidate.Version, best.Version)) best = candidate;
             }
+            if (foundQualifyingOnPage) break;
+
+            nextUrl = response.Headers.TryGetValues("Link", out var linkValues)
+                ? ParseNextPageUrl(string.Join(", ", linkValues))
+                : null;
         }
-        catch (System.Text.Json.JsonException)
+
+        if (best is null || !IsNewer(best.Version, currentVersion))
         {
-            return null;
+            return new UpdateCheckResult(UpdateCheckStatus.UpToDate);
+        }
+        return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, best);
+    }
+
+    private static WindowsRelease? SelectBestCandidate(
+        IEnumerable<WindowsRelease> candidates,
+        string? currentVersion,
+        bool allowPrereleases)
+    {
+        WindowsRelease? best = null;
+        foreach (var candidate in candidates)
+        {
+            if (!allowPrereleases && candidate.Prerelease) continue;
+            if (best is null || IsNewer(candidate.Version, best.Version)) best = candidate;
         }
         if (best is null || !IsNewer(best.Version, currentVersion)) return null;
         return best;
@@ -151,30 +309,23 @@ internal static class UpdateCheck
 
     /// <summary>
     /// Collect the portable zip, the installer and the installer's checksum sidecar.
+    /// Non-HTTPS asset URLs are ignored so a malformed or tampered entry cannot downgrade transport.
     /// </summary>
-    /// <remarks>
-    /// The Windows release workflow publishes
-    /// <c>dsh-mobile-windows-v&lt;version&gt;-win-x64-setup.exe</c> beside
-    /// <c>…-setup.exe.sha256</c>, so the match is on those suffixes rather than on the
-    /// version number. The portable zip stays the preferred <see cref="DownloadUrl"/>
-    /// because it is the link a user opens by hand; the updater asks for
-    /// <see cref="Assets.Setup"/> explicitly.
-    /// </remarks>
-    private static Assets CollectAssets(System.Text.Json.JsonElement release)
+    private static Assets CollectAssets(JsonElement release)
     {
         if (!release.TryGetProperty("assets", out var assets) ||
-            assets.ValueKind != System.Text.Json.JsonValueKind.Array) return default;
+            assets.ValueKind != JsonValueKind.Array) return default;
         string? zip = null, setup = null, checksum = null;
         foreach (var asset in assets.EnumerateArray())
         {
-            if (asset.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            if (asset.ValueKind != JsonValueKind.Object) continue;
             if (!asset.TryGetProperty("name", out var nameElement) ||
-                nameElement.ValueKind != System.Text.Json.JsonValueKind.String) continue;
+                nameElement.ValueKind != JsonValueKind.String) continue;
             if (!asset.TryGetProperty("browser_download_url", out var urlElement) ||
-                urlElement.ValueKind != System.Text.Json.JsonValueKind.String) continue;
+                urlElement.ValueKind != JsonValueKind.String) continue;
             var name = nameElement.GetString() ?? string.Empty;
             var url = urlElement.GetString();
-            if (string.IsNullOrEmpty(url)) continue;
+            if (!IsHttpsUrl(url)) continue;
             if (name.EndsWith(".exe.sha256", StringComparison.OrdinalIgnoreCase)) checksum ??= url;
             else if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) zip ??= url;
             else if (name.EndsWith("-setup.exe", StringComparison.OrdinalIgnoreCase)) setup ??= url;
@@ -182,8 +333,13 @@ internal static class UpdateCheck
         return new Assets(zip, setup, checksum);
     }
 
-    private static string? PageUrl(System.Text.Json.JsonElement release) =>
+    private static bool IsHttpsUrl(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
+    private static string? PageUrl(JsonElement release) =>
         release.TryGetProperty("html_url", out var element) &&
-        element.ValueKind == System.Text.Json.JsonValueKind.String
+        element.ValueKind == JsonValueKind.String
             ? element.GetString() : null;
 }

@@ -79,8 +79,16 @@ public partial class MainWindow : Window
     private WindowsRelease? _updateRelease;
     /// <summary>Cancels a running download or checksum when 取消 or a window close asks.</summary>
     private CancellationTokenSource? _updateCts;
+    /// <summary>Cancels an in-flight release API check on window close or manual re-check.</summary>
+    private CancellationTokenSource? _updateCheckCts;
     /// <summary>True while download/verify/launch runs, so a second click cannot start one.</summary>
     private bool _updateRunning;
+    /// <summary>True while a manual or silent update check is running.</summary>
+    private bool _updateChecking;
+    /// <summary>True when the current in-flight check is the silent launch-time check.</summary>
+    private bool _updateCheckIsSilent;
+    /// <summary>Ensures the background startup check runs at most once per window lifetime.</summary>
+    private bool _startupUpdateChecked;
 
     public MainWindow()
     {
@@ -118,6 +126,7 @@ public partial class MainWindow : Window
             if (!_dataWritable) ShowDataFolderWarning();
             await InitializeWebViewAsync();
             await AutoConnectOnLaunchAsync();
+            _ = RunStartupUpdateCheckAsync();
         };
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
@@ -128,6 +137,7 @@ public partial class MainWindow : Window
             CancelResumeDebounce();
             CancelResumeProbe();
             CancelAutoReconnect();
+            _updateCheckCts?.Cancel();
             _updateCts?.Cancel();
             DisconnectCore();
             _trayIcon?.Dispose();
@@ -217,61 +227,135 @@ public partial class MainWindow : Window
             await RunUpdateAsync(release);
             return;
         }
-        await CheckForUpdateAsync();
+        await CheckForUpdateAsync(silent: false);
+    }
+
+    /// <summary>
+    /// Run one quiet background check shortly after startup and clean up older update installers
+    /// left in %TEMP%. Failures stay in the log and never interrupt launch.
+    /// </summary>
+    private async Task RunStartupUpdateCheckAsync()
+    {
+        if (_startupUpdateChecked) return;
+        _startupUpdateChecked = true;
+        _ = Task.Run(() => UpdateInstaller.CleanupStaleDownloads(UpdateInstaller.DefaultTempRoot));
+        try
+        {
+            await Task.Delay(2500);
+        }
+        catch
+        {
+            return;
+        }
+        if (!IsLoaded || _updateRunning || _updateChecking || _updateRelease is not null) return;
+        await CheckForUpdateAsync(silent: true);
     }
 
     /// <summary>Ask the release API and turn the footer row into the right next action.</summary>
-    private async Task CheckForUpdateAsync()
+    private async Task CheckForUpdateAsync(bool silent = false)
     {
-        CheckUpdateButton.IsEnabled = false;
-        CheckUpdateButton.Content = Strings.Update_CheckingButton;
-        ManualUpdateButton.Visibility = Visibility.Collapsed;
-        ShowUpdateProgress(false);
-        SetUpdateText(Strings.Update_Checking, error: false);
+        if (_updateRunning) return;
+        if (_updateChecking)
+        {
+            if (silent || !_updateCheckIsSilent) return;
+            _updateCheckCts?.Cancel();
+        }
+        _updateChecking = true;
+        _updateCheckIsSilent = silent;
+        _updateCheckCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _updateCheckCts = cts;
+        var ct = cts.Token;
+
+        if (!silent)
+        {
+            CheckUpdateButton.IsEnabled = false;
+            CheckUpdateButton.Content = Strings.Update_CheckingButton;
+            ManualUpdateButton.Visibility = Visibility.Collapsed;
+            ShowUpdateProgress(false);
+            SetUpdateText(Strings.Update_Checking, error: false);
+        }
+
         try
         {
             using var client = NewGitHubClient(TimeSpan.FromSeconds(15));
-            var json = await client.GetStringAsync(UpdateCheck.ReleasesApi);
-            var latest = UpdateCheck.SelectLatest(json, CurrentVersion);
+            var result = await UpdateCheck.FetchLatestAsync(client, CurrentVersion, ct);
+            if (!ReferenceEquals(_updateCheckCts, cts) || ct.IsCancellationRequested) return;
+            if (result.Status == UpdateCheckStatus.InvalidPayload)
+            {
+                throw new InvalidDataException("invalid GitHub releases payload");
+            }
+            var latest = result.Release;
             if (latest is null)
             {
                 _updateRelease = null;
-                CheckUpdateButton.Content = Strings.Update_Check;
-                SetUpdateText(string.Format(Strings.Update_UpToDate, CurrentVersion), error: false);
+                SetUpdateIndicator(null);
+                if (!silent)
+                {
+                    CheckUpdateButton.Content = Strings.Update_Check;
+                    SetUpdateText(string.Format(Strings.Update_UpToDate, CurrentVersion), error: false);
+                }
             }
             else if (latest.SetupUrl is null)
             {
                 // An older release carries only the portable zip: there is nothing this
                 // flow can install and verify, so the row points at the release page.
                 _updateRelease = null;
+                SetUpdateIndicator(latest.Version);
                 CheckUpdateButton.Content = Strings.Update_Check;
                 SetUpdateText(
                     string.Format(Strings.Update_FoundNoInstaller,
-                        latest.Version, CurrentVersion, UpdateCheck.ReleasesPage), error: false);
-                RevealManualDownload();
+                        latest.Version, CurrentVersion, latest.ReleasePageUrl), error: false);
+                RevealManualDownload(bringIntoView: !silent);
             }
             else
             {
                 _updateRelease = latest;
+                SetUpdateIndicator(latest.Version);
                 CheckUpdateButton.Content = string.Format(Strings.Update_To, latest.Version);
                 SetUpdateText(
                     string.Format(Strings.Update_Found, latest.Version, CurrentVersion), error: false);
+                RevealManualDownload(bringIntoView: !silent);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Superseded by a manual check or window close.
         }
         catch (Exception error)
         {
+            if (!ReferenceEquals(_updateCheckCts, cts)) return;
             Log("update check failed: " + error);
-            _updateRelease = null;
-            CheckUpdateButton.Content = Strings.Update_Check;
-            SetUpdateText(
-                string.Format(Strings.Update_CheckFailed,
-                    UpdatePayload.DescribeCheckFailure(error), UpdateCheck.ReleasesPage), error: true);
-            RevealManualDownload();
+            if (!silent)
+            {
+                _updateRelease = null;
+                SetUpdateIndicator(null);
+                CheckUpdateButton.Content = Strings.Update_Check;
+                SetUpdateText(
+                    string.Format(Strings.Update_CheckFailed,
+                        UpdatePayload.DescribeCheckFailure(error), UpdateCheck.ReleasesPage), error: true);
+                RevealManualDownload(bringIntoView: true);
+            }
         }
         finally
         {
-            CheckUpdateButton.IsEnabled = true;
+            if (ReferenceEquals(_updateCheckCts, cts))
+            {
+                _updateChecking = false;
+                _updateCheckIsSilent = false;
+                if (!_updateRunning) CheckUpdateButton.IsEnabled = true;
+            }
         }
+    }
+
+    /// <summary>Show or clear the subtle accent dot on the Settings rail icon.</summary>
+    private void SetUpdateIndicator(string? version)
+    {
+        var available = !string.IsNullOrWhiteSpace(version);
+        SettingsUpdateDot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        SettingsRailButton.ToolTip = available
+            ? string.Format(Strings.Nav_SettingsUpdateTooltip, version)
+            : Strings.Nav_Settings;
     }
 
     /// <summary>Download, verify and start the installer; the window exits on success.</summary>
@@ -379,10 +463,10 @@ public partial class MainWindow : Window
     /// The row is the last thing on a long settings page, so a failure that fills four
     /// lines would otherwise push its own escape hatch below the fold.
     /// </remarks>
-    private void RevealManualDownload()
+    private void RevealManualDownload(bool bringIntoView = true)
     {
         ManualUpdateButton.Visibility = Visibility.Visible;
-        ManualUpdateButton.BringIntoView();
+        if (bringIntoView) ManualUpdateButton.BringIntoView();
     }
 
     /// <summary>Write the update status line; failures take the error colour.</summary>
@@ -426,7 +510,7 @@ public partial class MainWindow : Window
     private void SetProgress(UpdateStage stage, long received, long? total)
     {
         var progress = new UpdateProgress(stage, received, total);
-        UpdateProgressBar.Value = progress.Percent ?? 0;
+        UpdateProgressBar.Value = stage != UpdateStage.Download ? 100 : (progress.Percent ?? 0);
         UpdateProgressText.Text = UpdatePayload.DescribeProgress(progress);
     }
 
@@ -439,17 +523,18 @@ public partial class MainWindow : Window
         _updateCts?.Cancel();
     }
 
-    /// <summary>Open the release page in the browser, for every failure that needs it.</summary>
+    /// <summary>Open the release page in the browser, for release notes or manual download.</summary>
     private void OpenReleases_Click(object sender, RoutedEventArgs e)
     {
+        var target = UpdateCheck.ValidateReleasePageUrl(_updateRelease?.ReleasePageUrl);
         try
         {
-            Process.Start(new ProcessStartInfo(UpdateCheck.ReleasesPage) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         }
         catch (Exception error)
         {
             Log("open releases page failed: " + error);
-            MessageBox.Show(this, string.Format(Strings.Update_OpenBrowserFailed, UpdateCheck.ReleasesPage),
+            MessageBox.Show(this, string.Format(Strings.Update_OpenBrowserFailed, target),
                 Strings.Update_OpenDownloadPageFailedTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

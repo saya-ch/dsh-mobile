@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using Xunit;
 
 namespace DshMobile.Win.Tests;
@@ -142,9 +145,138 @@ public class UpdateCheckTests
     public void PluginTagsAreNeverOfferedAsAClientUpdate()
     {
         // v0.8.13 is far "newer" numerically but belongs to the plugin track.
-        var release = UpdateCheck.SelectLatest(Releases, "0.1.0");
+        var release = UpdateCheck.SelectLatest(Releases, "0.1.0-alpha");
         Assert.NotNull(release);
         Assert.Equal("windows-v0.1.1", release!.Tag);
+    }
+
+    [Fact]
+    public void StableClientSkipsPrereleasesByDefault()
+    {
+        const string json = """
+            [
+              { "tag_name": "windows-v0.2.0-alpha.1", "draft": false, "prerelease": false, "assets": [] },
+              { "tag_name": "windows-v0.1.10", "draft": false, "prerelease": true, "assets": [] },
+              { "tag_name": "windows-v0.1.9", "draft": false, "prerelease": false, "assets": [] }
+            ]
+            """;
+        Assert.Null(UpdateCheck.SelectLatest(json, "0.1.9"));
+        var optedIn = UpdateCheck.SelectLatest(json, "0.1.9", includePrereleases: true);
+        Assert.Equal("windows-v0.2.0-alpha.1", optedIn!.Tag);
+    }
+
+    [Fact]
+    public void PrereleaseClientUpgradesToStableOrNewerPrerelease()
+    {
+        const string json = """
+            [
+              { "tag_name": "windows-v0.1.9", "draft": false, "prerelease": false, "assets": [] },
+              { "tag_name": "windows-v0.1.9-alpha.2", "draft": false, "prerelease": true, "assets": [] }
+            ]
+            """;
+        var release = UpdateCheck.SelectLatest(json, "0.1.8-alpha");
+        Assert.Equal("windows-v0.1.9", release!.Tag);
+    }
+
+    [Fact]
+    public void RejectsNonHttpsAssetsAndUntrustedHtmlUrls()
+    {
+        const string json = """
+            [
+              {
+                "tag_name": "windows-v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://evil.example/releases/tag/windows-v0.2.0",
+                "assets": [
+                  { "name": "dsh-mobile-windows-v0.2.0-win-x64.zip",
+                    "browser_download_url": "http://insecure.example/zip" },
+                  { "name": "dsh-mobile-windows-v0.2.0-win-x64-setup.exe",
+                    "browser_download_url": "http://insecure.example/setup.exe" },
+                  { "name": "dsh-mobile-windows-v0.2.0-win-x64-setup.exe.sha256",
+                    "browser_download_url": "https://example.test/setup.exe.sha256" }
+                ]
+              }
+            ]
+            """;
+        var release = UpdateCheck.SelectLatest(json, "0.1.9");
+        Assert.NotNull(release);
+        Assert.Null(release!.SetupUrl);
+        Assert.Equal("https://example.test/setup.exe.sha256", release.SetupChecksumUrl);
+        Assert.Equal(UpdateCheck.ReleasesPage, release.ReleasePageUrl);
+        Assert.Equal(UpdateCheck.ReleasesPage, release.DownloadUrl);
+    }
+
+    [Theory]
+    [InlineData("<https://api.github.com/repos/saya-ch/dsh-mobile/releases?page=2>; rel=\"next\", <https://api.github.com/repos/saya-ch/dsh-mobile/releases?page=5>; rel=\"last\"", "https://api.github.com/repos/saya-ch/dsh-mobile/releases?page=2")]
+    [InlineData("<https://evil.example/releases?page=2>; rel=\"next\"", null)]
+    [InlineData("<http://api.github.com/repos/saya-ch/dsh-mobile/releases?page=2>; rel=\"next\"", null)]
+    [InlineData("<https://api.github.com/repos/saya-ch/dsh-mobile/releases?page=1>; rel=\"prev\"", null)]
+    [InlineData(null, null)]
+    public void ParsesNextPageLinkSafely(string? header, string? expected)
+    {
+        Assert.Equal(expected, UpdateCheck.ParseNextPageUrl(header));
+    }
+
+    [Fact]
+    public async Task FetchLatestAsyncPaginatesAndStopsOnceQualifyingReleaseIsFound()
+    {
+        var requests = new List<string>();
+        using var client = new HttpClient(new StubHandler((request, _) =>
+        {
+            var url = request.RequestUri!.ToString();
+            requests.Add(url);
+            if (!url.Contains("page=2"))
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""[{ "tag_name": "v0.9.99", "draft": false, "prerelease": false, "assets": [] }]""", Encoding.UTF8),
+                };
+                response.Headers.Add("Link", "<https://api.github.com/repos/saya-ch/dsh-mobile/releases?per_page=100&page=2>; rel=\"next\"");
+                return Task.FromResult(response);
+            }
+            var page2 = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    [
+                      { "tag_name": "windows-v0.1.10", "draft": false, "prerelease": false,
+                        "html_url": "https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.10",
+                        "assets": [] }
+                    ]
+                    """, Encoding.UTF8),
+            };
+            page2.Headers.Add("Link", "<https://api.github.com/repos/saya-ch/dsh-mobile/releases?per_page=100&page=3>; rel=\"next\"");
+            return Task.FromResult(page2);
+        }));
+
+        var result = await UpdateCheck.FetchLatestAsync(client, "0.1.9", CancellationToken.None);
+
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.Equal("windows-v0.1.10", result.Release!.Tag);
+        Assert.Equal("https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.10", result.Release.ReleasePageUrl);
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Fact]
+    public async Task FetchLatestAsyncFlagsInvalidPayloadInsteadOfUpToDate()
+    {
+        using var client = new HttpClient(new StubHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html>captive portal</html>", Encoding.UTF8),
+            })));
+
+        var result = await UpdateCheck.FetchLatestAsync(client, "0.1.9", CancellationToken.None);
+
+        Assert.Equal(UpdateCheckStatus.InvalidPayload, result.Status);
+        Assert.Null(result.Release);
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) => respond(request, cancellationToken);
     }
 
     [Fact]
@@ -171,11 +303,11 @@ public class UpdateCheckTests
         const string json = """
             [
               { "tag_name": "windows-v0.2.0", "draft": false, "prerelease": false,
-                "html_url": "https://example/page", "assets": [] }
+                "html_url": "https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.2.0", "assets": [] }
             ]
             """;
         var release = UpdateCheck.SelectLatest(json, "0.1.0");
-        Assert.Equal("https://example/page", release!.DownloadUrl);
+        Assert.Equal("https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.2.0", release!.DownloadUrl);
     }
 
     [Fact]
@@ -238,7 +370,7 @@ public class UpdateCheckTests
     [Fact]
     public void FindsTheInstallerAndItsChecksumBesideThePortableZip()
     {
-        var release = UpdateCheck.SelectLatest(InstallerRelease, "0.1.1");
+        var release = UpdateCheck.SelectLatest(InstallerRelease, "0.1.1", includePrereleases: true);
 
         Assert.Equal("https://example/setup.exe", release!.SetupUrl);
         Assert.Equal("https://example/setup.exe.sha256", release.SetupChecksumUrl);
@@ -250,7 +382,7 @@ public class UpdateCheckTests
     public void AReleaseWithoutAnInstallerLeavesTheSetupAssetsEmpty()
     {
         // The updater must not invent a download target, so it can fall back to the page.
-        var release = UpdateCheck.SelectLatest(Releases, "0.1.0");
+        var release = UpdateCheck.SelectLatest(Releases, "0.1.0", includePrereleases: true);
 
         Assert.Null(release!.SetupUrl);
         Assert.Null(release.SetupChecksumUrl);

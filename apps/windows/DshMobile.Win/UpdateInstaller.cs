@@ -223,11 +223,12 @@ internal static class UpdatePayload
         {
             TaskCanceledException => Strings.Update_TimeoutCheck,
             // A refused request is not the same as an unreachable network: GitHub answers 403
-            // with a rate-limit body when the unauthenticated quota is spent, and the only useful
-            // advice there is to wait rather than to check the connection.
-            HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden } => Strings.Update_RateLimited,
-            HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } => Strings.Update_ReleasesMissing,
+            // or 429 when the unauthenticated quota is spent, and the only useful advice there
+            // is to wait rather than to check the connection.
+            HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests } => Strings.Update_RateLimited,
+            HttpRequestException { StatusCode: HttpStatusCode.NotFound } => Strings.Update_ReleasesMissing,
             HttpRequestException => Strings.Update_CannotReachGitHub,
+            InvalidDataException => Strings.Update_InvalidResponse,
             _ => string.IsNullOrWhiteSpace(error.Message) ? Strings.Update_UnknownError : error.Message,
         });
 
@@ -259,6 +260,8 @@ internal static class UpdatePayload
 /// </remarks>
 internal sealed class UpdateInstaller
 {
+    internal static string DefaultTempRoot => Path.Combine(Path.GetTempPath(), "dsh-mobile-updates");
+
     private readonly HttpClient _client;
     private readonly InstallerLauncher _launcher;
     private readonly DownloadBudget _budget;
@@ -273,7 +276,40 @@ internal sealed class UpdateInstaller
         _client = client;
         _launcher = launcher ?? StartInstaller;
         _budget = budget ?? DownloadBudget.Default;
-        _tempRoot = tempRoot ?? Path.Combine(Path.GetTempPath(), "dsh-mobile-updates");
+        _tempRoot = tempRoot ?? DefaultTempRoot;
+    }
+
+    /// <summary>
+    /// Best-effort removal of previous version download folders under <paramref name="tempRoot"/>
+    /// so old ~50 MB installers do not accumulate in %TEMP%.
+    /// </summary>
+    internal static void CleanupStaleDownloads(string tempRoot, string? keepDirectoryName = null)
+    {
+        try
+        {
+            if (!Directory.Exists(tempRoot)) return;
+            foreach (var entry in Directory.EnumerateDirectories(tempRoot))
+            {
+                var name = Path.GetFileName(entry);
+                if (!string.IsNullOrEmpty(keepDirectoryName) &&
+                    string.Equals(name, keepDirectoryName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                try
+                {
+                    Directory.Delete(entry, recursive: true);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Skip a folder held by a running setup or scanner.
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Never turn temp cleanup into an app or update failure.
+        }
     }
 
     /// <summary>
@@ -316,18 +352,22 @@ internal sealed class UpdateInstaller
             return Failed(new UpdateFailure(string.Format(
                 Strings.Update_InstallMissingSetup, release.Version, UpdateCheck.ReleasesPage)));
         }
-        if (!Uri.TryCreate(release.SetupUrl, UriKind.Absolute, out var setupUri))
+        if (!Uri.TryCreate(release.SetupUrl, UriKind.Absolute, out var setupUri) ||
+            !string.Equals(setupUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             return Failed(new UpdateFailure(string.Format(
                 Strings.Update_InvalidSetupUrl, release.Version, UpdateCheck.ReleasesPage)));
         }
-        if (!Uri.TryCreate(release.SetupChecksumUrl, UriKind.Absolute, out var checksumUri))
+        if (!Uri.TryCreate(release.SetupChecksumUrl, UriKind.Absolute, out var checksumUri) ||
+            !string.Equals(checksumUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             return Failed(new UpdateFailure(string.Format(
                 Strings.Update_ChecksumFileMissing, release.Version, UpdateCheck.ReleasesPage)));
         }
 
-        var directory = Path.Combine(_tempRoot, UpdatePayload.SafeFileName("v" + release.Version, "update"));
+        var versionDirName = UpdatePayload.SafeFileName("v" + release.Version, "update");
+        CleanupStaleDownloads(_tempRoot, keepDirectoryName: versionDirName);
+        var directory = Path.Combine(_tempRoot, versionDirName);
         try
         {
             // A clean folder per update: a leftover partial file must never be mistaken
@@ -506,7 +546,7 @@ internal sealed class UpdateInstaller
         }
     }
 
-    /// <summary>Fetch a small text file (the checksum sidecar) with the same deadlines.</summary>
+    /// <summary>Fetch a small text file (the checksum sidecar) with bounded stream reading and deadlines.</summary>
     private async Task<(string? Text, UpdateFailure? Failure)> DownloadTextAsync(Uri url, CancellationToken ct)
     {
         try
@@ -519,8 +559,25 @@ internal sealed class UpdateInstaller
             if (!response.IsSuccessStatusCode) return (null, HttpFailure(response.StatusCode, url));
             if (response.Content.Headers.ContentLength is > UpdatePayload.MaxChecksumBytes)
                 return (null, OversizedChecksum());
-            var text = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
-            return text.Length > UpdatePayload.MaxChecksumBytes ? (null, OversizedChecksum()) : (text, null);
+            using var source = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            using var memory = new MemoryStream();
+            var buffer = new byte[Math.Min(4096, UpdatePayload.MaxChecksumBytes + 1)];
+            var total = 0;
+            while (true)
+            {
+                int read;
+                using (var stall = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+                {
+                    stall.CancelAfter(_budget.Stall);
+                    read = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+                }
+                if (read == 0) break;
+                total += read;
+                if (total > UpdatePayload.MaxChecksumBytes) return (null, OversizedChecksum());
+                memory.Write(buffer, 0, read);
+            }
+            var text = System.Text.Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
+            return (text, null);
         }
         catch (OperationCanceledException error)
         {

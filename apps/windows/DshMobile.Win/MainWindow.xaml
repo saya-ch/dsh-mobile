@@ -1063,11 +1063,17 @@
                                      Tag="{StaticResource IconDevices}" Content="{x:Static res:Strings.Nav_Devices}"
                                      Click="SettingsBack_Click"
                                      AutomationProperties.Name="{x:Static res:Strings.Nav_DeviceList}" ToolTip="{x:Static res:Strings.Nav_DeviceList}" />
-                        <RadioButton x:Name="SettingsRailButton" Style="{StaticResource RailItem}"
-                                     GroupName="railNav"
-                                     Tag="{StaticResource IconSettings}" Content="{x:Static res:Strings.Nav_Settings}"
-                                     Click="SettingsOpen_Click"
-                                     AutomationProperties.Name="{x:Static res:Strings.Nav_Settings}" ToolTip="{x:Static res:Strings.Nav_Settings}" />
+                        <Grid>
+                            <RadioButton x:Name="SettingsRailButton" Style="{StaticResource RailItem}"
+                                         GroupName="railNav"
+                                         Tag="{StaticResource IconSettings}" Content="{x:Static res:Strings.Nav_Settings}"
+                                         Click="SettingsOpen_Click"
+                                         AutomationProperties.Name="{x:Static res:Strings.Nav_Settings}" ToolTip="{x:Static res:Strings.Nav_Settings}" />
+                            <Ellipse x:Name="SettingsUpdateDot" Width="7" Height="7"
+                                     Fill="{DynamicResource AccentBrush}"
+                                     HorizontalAlignment="Right" VerticalAlignment="Top"
+                                     Margin="0,8,18,0" Visibility="Collapsed" IsHitTestVisible="False" />
+                        </Grid>
                     </StackPanel>
                 </Grid>
             </Border>

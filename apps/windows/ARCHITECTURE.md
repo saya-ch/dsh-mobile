@@ -23,7 +23,7 @@
 | `AppDataPaths.cs` | 每进程解析一次数据目录：程序目录可写时数据跟着可执行文件走（便携 zip 与 per-user 安装）；不可写时退回 `%LOCALAPPDATA%\DshMobile\data`，并把已有的 `settings.json` / `devices.json` 复制过去。状态属性在首次读取时解析，避免先读 `IsWritable` 拿到未初始化值 |
 | `ConnectionDiagnosis.cs` | 连接失败分类（凭据失效、协议版本、WebView2 缺失、CA 不符、DNS、HTTP 426/429/5xx）与用户文案 |
 | `WebView2Availability.cs` | 启动前探测 WebView2 Evergreen 运行时；缺失时直接给出安装地址与 x64 提示，而不是等初始化超时 |
-| `UpdateCheck.cs` | `windows-v*` Release 的版本比较与选择，并取出安装包与同名 `.sha256` 资产（纯逻辑） |
+| `UpdateCheck.cs` | `windows-v*` Release 的分页抓取、预发布过滤、HTTPS/来源校验与安装包／`.sha256` 资产选择 |
 | `UpdateInstaller.cs` | 更新链路：下载安装包（整体/单次读取两层超时 + 取消）、比对 SHA-256、启动 Inno Setup 静默升级；校验不过绝不安装 |
 | `CrashGuard.cs` / `RelativeTime.cs` | 未捕获异常兜底；设备卡片「19 分钟前」这类相对时间文案 |
 | `CrashReporting.cs` | 匿名崩溃上报：配置 SDK 只发送错误堆栈、发送前清除身份与路径，并作为 `CrashGuard` 的上报出口；`AppSettings` 的 `CrashReportingEnabled` 与 `DSH_MOBILE_SENTRY_DISABLE` 控制开关 |

@@ -1254,4 +1254,12 @@ Tritt das Problem wiederholt auf, fügen Sie das Protokoll bitte einem Issue bei
     <value>Installiert: schreibt nicht in die Registrierung; Laufzeitdaten liegen in {0}</value>
     <comment>Shown instead of Settings_PortableHint when the data folder had to fall back to the user profile; {0} is the absolute path.</comment>
   </data>
+  <data name="Nav_SettingsUpdateTooltip" xml:space="preserve">
+    <value>Einstellungen (Update {0} verfügbar)</value>
+    <comment>Settings rail tooltip when a newer client release is available; {0} is the version</comment>
+  </data>
+  <data name="Update_InvalidResponse" xml:space="preserve">
+    <value>GitHub hat unlesbare Release-Daten zurückgegeben</value>
+    <comment>Check failure when GitHub returns malformed or non-array release data</comment>
+  </data>
 </root>

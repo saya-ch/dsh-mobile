@@ -39,6 +39,8 @@ public static class Strings
     public static string Nav_DeviceList => Manager.GetString("Nav_DeviceList", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Settings page header title, rail label, rail tooltip/automation name</summary>
     public static string Nav_Settings => Manager.GetString("Nav_Settings", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Settings rail tooltip when a newer client release is available; {0} is the version</summary>
+    public static string Nav_SettingsUpdateTooltip => Manager.GetString("Nav_SettingsUpdateTooltip", CultureInfo.CurrentUICulture) ?? string.Empty;
 
     // ---- Common ----
     /// <summary>Cancel buttons (update row, rename dialog)</summary>
@@ -505,6 +507,8 @@ public static class Strings
     public static string Update_CannotReachGitHub => Manager.GetString("Update_CannotReachGitHub", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Fallback failure reason</summary>
     public static string Update_UnknownError => Manager.GetString("Update_UnknownError", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Check failure when GitHub returns malformed or non-array release data</summary>
+    public static string Update_InvalidResponse => Manager.GetString("Update_InvalidResponse", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Install failure: release has no setup asset</summary>
     public static string Update_InstallMissingSetup => Manager.GetString("Update_InstallMissingSetup", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Install failure: setup URL does not parse</summary>

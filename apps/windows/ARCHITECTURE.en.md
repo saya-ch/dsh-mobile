@@ -23,7 +23,7 @@ This document describes the Windows client internals for maintainers and follow-
 | `AppDataPaths.cs` | Resolves the data folder once per process: beside the executable when that folder accepts writes (the portable zip and the per-user install), otherwise `%LOCALAPPDATA%\DshMobile\data`, copying any existing `settings.json` and `devices.json` across. The status properties resolve on first read so a caller cannot observe the uninitialised values |
 | `ConnectionDiagnosis.cs` | Classifies connection failures (credential, protocol version, missing WebView2, CA mismatch, DNS, HTTP 426/429/5xx) and owns their user-facing text |
 | `WebView2Availability.cs` | Probes the WebView2 Evergreen Runtime before startup and reports the install link and x64 hint instead of waiting out an initialization timeout |
-| `UpdateCheck.cs` | Version comparison and `windows-v*` release selection, including the installer and its `.sha256` asset (pure logic) |
+| `UpdateCheck.cs` | Paginated `windows-v*` release fetching, prerelease gating, HTTPS/origin validation, and installer/checksum asset selection |
 | `UpdateInstaller.cs` | The update path: download the installer (whole-transfer and per-read deadlines plus cancellation), compare SHA-256, start the Inno Setup silent upgrade; a failed comparison never installs |
 | `CrashGuard.cs` / `RelativeTime.cs` | Last-resort handling for unhandled exceptions; "19 minutes ago" style timestamps on device cards |
 | `CrashReporting.cs` | Anonymous crash reporting: configures the SDK to send only an error's stack, strips identity and paths before sending, and is the reporting exit `CrashGuard` calls; `AppSettings.CrashReportingEnabled` and `DSH_MOBILE_SENTRY_DISABLE` control it |

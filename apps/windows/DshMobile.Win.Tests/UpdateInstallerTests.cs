@@ -409,6 +409,72 @@ public sealed class UpdateInstallerTests : IDisposable
         Assert.Equal(Payload, await File.ReadAllBytesAsync(stale));
     }
 
+    [Fact]
+    public async Task NonHttpsSetupOrChecksumUrlIsRejectedWithoutLaunching()
+    {
+        var launcher = new RecordingLauncher();
+        var installer = Installer(new StubHandler((_, _) => throw new InvalidOperationException("no request expected")),
+            launcher: launcher.Launch);
+
+        var badSetup = await installer.InstallAsync(
+            Release(setupUrl: "http://example.test/setup.exe"), @"C:\apps\DshMobile", null, CancellationToken.None);
+        var badChecksum = await installer.InstallAsync(
+            Release(checksumUrl: "http://example.test/setup.exe.sha256"), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.False(badSetup.Ok);
+        Assert.False(badChecksum.Ok);
+        Assert.Empty(launcher.Calls);
+    }
+
+    [Fact]
+    public async Task OversizedStreamingChecksumWithoutContentLengthIsRejected()
+    {
+        var launcher = new RecordingLauncher();
+        var oversized = new string('a', UpdatePayload.MaxChecksumBytes + 512);
+        var installer = Installer(
+            new StubHandler((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith(".sha256"))
+                {
+                    var content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(oversized)));
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+                }
+                return Task.FromResult(Binary(Payload));
+            }),
+            launcher: launcher.Launch);
+
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("大小异常", outcome.Failure!.Message);
+        Assert.Empty(launcher.Calls);
+    }
+
+    [Fact]
+    public void DescribeCheckFailureMapsRateLimit429AndInvalidPayload()
+    {
+        var rateLimited = new HttpRequestException("too many", null, HttpStatusCode.TooManyRequests);
+        Assert.Contains("限制了更新检查的频率", UpdatePayload.DescribeCheckFailure(rateLimited));
+        Assert.Contains("格式异常", UpdatePayload.DescribeCheckFailure(new InvalidDataException("bad json")));
+    }
+
+    [Fact]
+    public void CleanupStaleDownloadsRemovesOldFoldersAndKeepsCurrent()
+    {
+        var oldDir = Path.Combine(TempDir(), "v0.1.8");
+        var keepDir = Path.Combine(TempDir(), "v0.1.10");
+        Directory.CreateDirectory(oldDir);
+        Directory.CreateDirectory(keepDir);
+        File.WriteAllText(Path.Combine(oldDir, "old.exe"), "old");
+        File.WriteAllText(Path.Combine(keepDir, "keep.exe"), "keep");
+
+        UpdateInstaller.CleanupStaleDownloads(_root, keepDirectoryName: "v0.1.10");
+
+        Assert.False(Directory.Exists(oldDir));
+        Assert.True(Directory.Exists(keepDir));
+        Assert.True(File.Exists(Path.Combine(keepDir, "keep.exe")));
+    }
+
     // ---- helpers ----
 
     private string TempDir()

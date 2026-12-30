@@ -1254,4 +1254,12 @@ Se il problema si ripete, allega il log alla issue.</value>
     <value>Installato: non scrive nel registro; i dati di esecuzione sono in {0}</value>
     <comment>Shown instead of Settings_PortableHint when the data folder had to fall back to the user profile; {0} is the absolute path.</comment>
   </data>
+  <data name="Nav_SettingsUpdateTooltip" xml:space="preserve">
+    <value>Impostazioni (aggiornamento {0} disponibile)</value>
+    <comment>Settings rail tooltip when a newer client release is available; {0} is the version</comment>
+  </data>
+  <data name="Update_InvalidResponse" xml:space="preserve">
+    <value>GitHub ha restituito dati di rilascio illeggibili</value>
+    <comment>Check failure when GitHub returns malformed or non-array release data</comment>
+  </data>
 </root>
