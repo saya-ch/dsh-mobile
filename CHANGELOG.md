@@ -4,6 +4,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## Android 0.8.18 - 2026-12-30
+
+### Android App (`android-v*` track)
+
+- Separate accepted task completion notifications from the coalesced live-island render queue (`TaskProgressLiveUpdateQueue`) so a newly started task cannot discard an earlier turn's pending completion alert. Revalidate active device credentials, attempt identity, corrected outcome, and read receipts before publishing, and deduplicate per computer and turn.
+- Render status bar drawer backdrop shading accurately across drawer open/close/resize and theme transitions via `StatusBarBackdrop` and `drawerObserver`, keeping status bar icon contrast aligned with the visible surface.
+
 ## 0.9.24 - 2026-12-30
 
 ### Mobile plugin
