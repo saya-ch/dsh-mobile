@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.17** (build 110). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. The full change history is in [CHANGELOG.md](../../CHANGELOG.md).
+The current stable app is **0.8.18** (build 111). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. The full change history is in [CHANGELOG.md](../../CHANGELOG.md).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.17). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the iroh channel enabled — see the [iroh guide](../../docs/IROH.en.md) for setting that channel up. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.18). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the iroh channel enabled — see the [iroh guide](../../docs/IROH.en.md) for setting that channel up. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -151,13 +151,15 @@ Pass `-PirohNative=false` for a fast toolchain-free lane that builds the origina
 
 Native builds also include the JVM TLS verifier matching `native/Cargo.lock`, from the revision-pinned official Maven archive. Preserve its JNI/Proguard rules: compiling and packaging the `.so` alone is insufficient. The APK verifier checks the retained JVM classes and native entry names in both Debug and minified Release builds.
 
-Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.17-debug.9`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
+Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.18-debug.9`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
 
-The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.17-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
+The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.18-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
 
-The verified stable release is [Android 0.8.17](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.17), build 110. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.18](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.18), build 111. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
+
+- Both public 0.8.18 APKs match their SHA-256 files and the established V2 signing certificate (`f46bbee7…`). The compatibility APK (`2f7ad864…`, 3,290,104 bytes) contains no JNI libraries. The full APK (`83e9ecb0…`, 31,636,803 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed CI signature and release DEX verification. No on-device launch or instrumentation run was performed on the published 0.8.18 release APKs; the changes are covered by JVM/Rust unit tests and the signed release build.
 
 - Both public 0.8.17 APKs match their SHA-256 files and the established V2 signing certificate (`f46bbee7…`). The compatibility APK (`c5aeb655…`, 3,273,644 bytes) contains no JNI libraries. The full APK (`d8b40b2a…`, 31,620,419 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed CI signature and release DEX verification. No on-device launch or instrumentation run was performed on the published 0.8.17 release APKs; the changes are covered by JVM/Rust unit tests and the signed release build.
 
