@@ -42,7 +42,7 @@ internal static class StartupBehavior
 
     /// <summary>
     /// The computer to reconnect on launch, or null when the device list should show.
-    /// <paramref name="devices"/> is expected in most-recent-first order.
+    /// The display order can differ from pairing order when rows are appended or moved.
     /// </summary>
     internal static SavedDevice? SelectAutoConnectTarget(
         string? startPage,
@@ -58,7 +58,7 @@ internal static class StartupBehavior
                 device => device.EndpointId == lastConnectedEndpointId && usable(device));
             if (previous is not null) return previous;
         }
-        return devices.FirstOrDefault(usable);
+        return devices.OrderByDescending(device => device.PairedAt).FirstOrDefault(usable);
     }
 
     /// <summary>Prefix a failure dialog so the user knows why the device list appeared.</summary>
@@ -70,8 +70,8 @@ internal static class StartupBehavior
     /// Returns true when the stored value changed and was persisted.
     /// </summary>
     /// <remarks>
-    /// The device list is ordered by pairing time, which is not the same question as
-    /// "which computer did the user use last". The value is only written when it
+    /// The display order does not track which computer the user used last.
+    /// The value is only written when it
     /// actually changes, so a reconnect loop does not rewrite settings.json every time.
     /// </remarks>
     internal static bool RememberLastDevice(AppSettings settings, string dataRoot, SavedDevice device)

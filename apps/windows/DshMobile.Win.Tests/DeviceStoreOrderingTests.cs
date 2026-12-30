@@ -162,6 +162,25 @@ public class DeviceStoreOrderingTests : IDisposable
     }
 
     [Fact]
+    public void StartupAfterRemovingTheLastConnectedComputerUsesTheNewestUsablePairing()
+    {
+        var store = NewStore();
+        foreach (var device in new[] { Device(InstanceA, 100), Device(InstanceB, 200), Device(InstanceC, 300) })
+        {
+            device.DeviceId = "device-" + device.EndpointId;
+            device.DeviceExpiresAt = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeMilliseconds();
+            device.SetDeviceToken("token-" + device.EndpointId);
+            store.Upsert(device, _ => { });
+        }
+        store.Remove(InstanceC, _ => { });
+        var remaining = NewStore().All;
+        Assert.Equal(["a", "b"], Keys(remaining));
+        var target = StartupBehavior.SelectAutoConnectTarget(
+            AppSettings.StartPageLastDevice, remaining, InstanceC);
+        Assert.Equal(InstanceB, target?.EndpointId);
+    }
+
+    [Fact]
     public void MarkConnectedKeepsTheNewestTimestampOnly()
     {
         WriteRaw(Device(InstanceA, 300));

@@ -1062,7 +1062,7 @@ public partial class MainWindow : Window
             if (!await VerifyPinnedOriginAsync(device, _connectCts.Token, Log))
                 throw new InvalidOperationException(Strings.Connect_PinnedCertVerifyFailed);
             _current = device;
-            InstallCookies(session);
+            InstallCookies(device, session);
             await ClearCachedCertificateDecisionsAsync();
             ShowBrowserPage(device);
             _core!.Navigate(device.Origin);
@@ -1307,7 +1307,7 @@ public partial class MainWindow : Window
                     AttachCarrierFailureHandler(committedCarrier, latest);
                     if (committedCarrier.HasExited)
                         throw new IOException("iroh sidecar exited before session activation");
-                    InstallCookies(session);
+                    InstallCookies(latest, session);
                     await ClearCachedCertificateDecisionsAsync();
                     if (!ReferenceEquals(_autoReconnectCts, cts) || token.IsCancellationRequested ||
                         !ReferenceEquals(_carrier, committedCarrier) || _current != latest)
@@ -2022,10 +2022,10 @@ public partial class MainWindow : Window
         Log($"certificate error {e.ErrorStatus}: {(allowed ? "allowed for pinned CA" : "rejected")}");
     }
 
-    private void InstallCookies(NativeSession session)
+    private void InstallCookies(SavedDevice device, NativeSession session)
     {
         var manager = _core!.CookieManager;
-        var host = _current!.Hostname;
+        var host = device.Hostname;
         foreach (var (name, httpOnly) in new[]
         {
             ("dsh_ma_session", true),
@@ -2084,13 +2084,16 @@ public partial class MainWindow : Window
             return;
         }
         StopTaskWatcher();
-        var watcher = new BackgroundEventWatcher(device, RenewForWatcherAsync, Log);
-        watcher.TaskNotified += (title, body) => Dispatcher.BeginInvoke(new Action(() =>
+        BackgroundEventWatcher? watcher = null;
+        var binding = new WatcherSessionBinding(device, Dispatcher,
+            () => ReferenceEquals(_watcher, watcher) && ReferenceEquals(_current, device));
+        watcher = new BackgroundEventWatcher(device, ct => RenewForWatcherAsync(binding, ct), Log);
+        watcher.TaskNotified += (title, body) => binding.Post(() =>
             ShowTrayBalloon(
                 ClipNotifyText(title, Strings.Notify_TaskComplete, 60),
                 ClipNotifyText(body, Strings.Notify_TaskUpdate, 240),
-                System.Windows.Forms.ToolTipIcon.Info)));
-        watcher.Revoked += reason => Dispatcher.BeginInvoke(new Action(() =>
+                System.Windows.Forms.ToolTipIcon.Info));
+        watcher.Revoked += reason => binding.Post(() =>
         {
             // Keep the icon alive until the balloon has been shown; hiding it first
             // discarded the notification the user needs to see.
@@ -2098,7 +2101,7 @@ public partial class MainWindow : Window
             ShowTrayBalloon(Strings.Notify_DeviceRevokedTitle,
                 string.Format(Strings.Notify_DeviceRevokedBody, reason),
                 System.Windows.Forms.ToolTipIcon.Warning);
-        }));
+        });
         _watcher = watcher;
         EnsureTrayIcon();
         _trayIcon!.Visible = true;
@@ -2113,20 +2116,12 @@ public partial class MainWindow : Window
         if (!keepTrayIcon && _trayIcon is not null) _trayIcon.Visible = false;
     }
 
-    private async Task<NativeSession> RenewForWatcherAsync(CancellationToken ct)
-    {
-        var current = _current
-            ?? throw new InvalidOperationException(Strings.Connect_CredentialUnavailable);
-        var token = current.GetDeviceToken()
-            ?? throw new InvalidOperationException(Strings.Connect_CredentialUnavailable);
-        var renewed = await GatewayAuth.RenewAsync(current, token, ct);
-        Dispatcher.Invoke(() =>
+    private Task<NativeSession> RenewForWatcherAsync(WatcherSessionBinding binding, CancellationToken ct) =>
+        binding.RenewAsync(GatewayAuth.RenewAsync, (device, renewed) =>
         {
-            SyncIrohRelayUrls(current, renewed.IrohRelayUrls);
-            if (_core is not null) InstallCookies(renewed);
-        });
-        return renewed;
-    }
+            SyncIrohRelayUrls(device, renewed.IrohRelayUrls);
+            if (_core is not null) InstallCookies(device, renewed);
+        }, ct);
 
     /// <summary>
     /// Keep the default window inside the work area, without shrinking it on a

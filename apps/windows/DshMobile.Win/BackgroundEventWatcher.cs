@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Windows.Threading;
 
 using DshMobile.Win.Resources;
 
@@ -71,17 +72,21 @@ internal sealed class BackgroundEventWatcher : IDisposable
     private readonly SavedDevice _device;
     private readonly Func<CancellationToken, Task<NativeSession>> _renewAsync;
     private readonly Action<string> _log;
+    private readonly Func<SavedDevice, string, CancellationToken, Task<Stream>> _openStreamAsync;
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
     internal BackgroundEventWatcher(
         SavedDevice device,
         Func<CancellationToken, Task<NativeSession>> renewAsync,
-        Action<string> log)
+        Action<string> log,
+        Func<SavedDevice, string, CancellationToken, Task<Stream>>? openStreamAsync = null)
     {
         _device = device;
         _renewAsync = renewAsync;
         _log = log;
+        _openStreamAsync = openStreamAsync ?? (async (target, token, ct) =>
+            await GatewayAuth.OpenEventStreamAsync(target, token, ct));
     }
 
     internal void Start(string sessionToken)
@@ -109,7 +114,7 @@ internal sealed class BackgroundEventWatcher : IDisposable
         {
             try
             {
-                using var ssl = await GatewayAuth.OpenEventStreamAsync(_device, token, ct);
+                using var ssl = await _openStreamAsync(_device, token, ct);
                 backoff = TimeSpan.FromSeconds(5);
                 renewed = false;
                 _log("background event stream opened");
@@ -130,6 +135,7 @@ internal sealed class BackgroundEventWatcher : IDisposable
             }
             catch (Exception error)
             {
+                if (ct.IsCancellationRequested) return;
                 if (IsTerminalRejection(error))
                 {
                     _log("background events rejected permanently: " + error.Message);
@@ -142,12 +148,14 @@ internal sealed class BackgroundEventWatcher : IDisposable
                     try
                     {
                         var session = await _renewAsync(ct);
+                        ct.ThrowIfCancellationRequested();
                         token = session.SessionToken;
                         _log("background events session renewed");
                         continue;
                     }
                     catch (Exception renewError)
                     {
+                        if (ct.IsCancellationRequested) return;
                         _log("background events renew failed: " + renewError.Message);
                         Revoked?.Invoke(renewError.Message);
                         return;
@@ -196,4 +204,45 @@ internal sealed class BackgroundEventWatcher : IDisposable
         error.Message.Contains("401", StringComparison.Ordinal) ||
         error.Message.Contains("authentication_failed", StringComparison.Ordinal) ||
         error.Message.Contains("403", StringComparison.Ordinal);
+}
+
+/// <summary>
+/// Binds queued UI work and renewal to one watcher lifetime, not just an endpoint id.
+/// All ownership checks run on the dispatcher that owns the window and WebView2.
+/// </summary>
+internal sealed class WatcherSessionBinding(
+    SavedDevice device, Dispatcher dispatcher, Func<bool> isCurrent)
+{
+    internal void Post(Action action) => dispatcher.BeginInvoke(new Action(() =>
+    {
+        if (isCurrent()) action();
+    }));
+
+    internal async Task<NativeSession> RenewAsync(
+        Func<SavedDevice, string, CancellationToken, Task<NativeSession>> renew,
+        Action<SavedDevice, NativeSession> commit,
+        CancellationToken ct)
+    {
+        var token = await dispatcher.InvokeAsync(() =>
+        {
+            RequireCurrent(ct);
+            return device.GetDeviceToken()
+                ?? throw new InvalidOperationException(Strings.Connect_CredentialUnavailable);
+        });
+        var session = await renew(device, token, ct).ConfigureAwait(false);
+        await dispatcher.InvokeAsync(() =>
+        {
+            // A response may already be complete when cancellation arrives. Network
+            // cancellation alone cannot protect cookies or relay metadata at commit.
+            RequireCurrent(ct);
+            commit(device, session);
+        });
+        return session;
+    }
+
+    private void RequireCurrent(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!isCurrent()) throw new OperationCanceledException(ct);
+    }
 }

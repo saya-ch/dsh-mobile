@@ -73,11 +73,13 @@ public class StartupBehaviorTests
     [Fact]
     public void FallsBackToTheMostRecentlyPairedComputerWhenNothingWasRecorded()
     {
-        // The list arrives most-recent-first; a fresh install has no LastDeviceEndpointId.
+        // Presentation order need not be pairing order; no previous connection exists.
         var newest = Device("newest");
+        newest.PairedAt = 200;
         var older = Device("older");
+        older.PairedAt = 100;
         var target = StartupBehavior.SelectAutoConnectTarget(
-            AppSettings.StartPageLastDevice, [newest, older], null);
+            AppSettings.StartPageLastDevice, [older, newest], null);
         Assert.Same(newest, target);
     }
 
@@ -88,6 +90,21 @@ public class StartupBehaviorTests
         var target = StartupBehavior.SelectAutoConnectTarget(
             AppSettings.StartPageLastDevice, [remaining], "deleted-endpoint");
         Assert.Same(remaining, target);
+    }
+
+    [Fact]
+    public void FallsBackToNewestUsablePairingRatherThanNewestExpiredOne()
+    {
+        var oldest = Device("oldest");
+        oldest.PairedAt = 100;
+        var newest = ExpiredDevice("newest");
+        newest.PairedAt = 300;
+        var usable = Device("usable");
+        usable.PairedAt = 200;
+        Assert.Same(usable, StartupBehavior.SelectAutoConnectTarget(
+            AppSettings.StartPageLastDevice, [oldest, newest, usable], "deleted"));
+        Assert.Same(oldest, StartupBehavior.SelectAutoConnectTarget(
+            AppSettings.StartPageLastDevice, [oldest, newest, usable], oldest.EndpointId));
     }
 
     [Fact]
