@@ -983,7 +983,7 @@ EndpointId：{0}
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>バージョン {0} には SHA-256 検証ファイルがないため、インストーラーの整合性を確認できず、インストールを中止しました。手動でダウンロードしてください：{1}</value>
+    <value>バージョン {0} には SHA-256 検証ファイルがないため、インストーラーの整合性を確認できません。手動でダウンロードしてください：{1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

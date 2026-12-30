@@ -983,7 +983,7 @@ Dettagli: {0}</value>
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>La versione {0} non include il file di checksum SHA-256: impossibile confermare l’integrità del programma di installazione, installazione annullata. Scarica manualmente: {1}</value>
+    <value>La versione {0} non include il file di checksum SHA-256. Impossibile verificare l’integrità del programma di installazione. Scaricalo manualmente: {1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

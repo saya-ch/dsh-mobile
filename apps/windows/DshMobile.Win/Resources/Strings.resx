@@ -1020,7 +1020,7 @@ EndpointId：{0}
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>版本 {0} 缺少 SHA-256 校验文件，无法确认安装包完整性，已取消安装。请手动下载：{1}</value>
+    <value>版本 {0} 缺少 SHA-256 校验文件，无法确认安装包完整性。请手动下载：{1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

@@ -279,30 +279,47 @@ internal sealed class UpdateInstaller
         _tempRoot = tempRoot ?? DefaultTempRoot;
     }
 
-    /// <summary>
-    /// Best-effort removal of previous version download folders under <paramref name="tempRoot"/>
-    /// so old ~50 MB installers do not accumulate in %TEMP%.
-    /// </summary>
+    // Startup cleanup and updates in other client instances share this root. Keep the
+    // handle outside the version folders and hold it through verification and launch.
+    private static FileStream LockDownloads(string tempRoot) => new(
+        Path.Combine(tempRoot, ".update.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
+        FileShare.None);
+
     internal static void CleanupStaleDownloads(string tempRoot, string? keepDirectoryName = null)
     {
         try
         {
             if (!Directory.Exists(tempRoot)) return;
-            foreach (var entry in Directory.EnumerateDirectories(tempRoot))
+            using var downloadLock = LockDownloads(tempRoot);
+            CleanupVersionFolders(tempRoot, keepDirectoryName);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A concurrent update owns the root, or cleanup is unavailable.
+        }
+    }
+
+    private static void CleanupVersionFolders(string tempRoot, string? keepDirectoryName)
+    {
+        try
+        {
+            foreach (var entry in Directory.EnumerateDirectories(tempRoot, "v*"))
             {
                 var name = Path.GetFileName(entry);
-                if (!string.IsNullOrEmpty(keepDirectoryName) &&
-                    string.Equals(name, keepDirectoryName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                if (name.Length < 2 || !char.IsAsciiDigit(name[1]) ||
+                    string.Equals(name, keepDirectoryName, StringComparison.OrdinalIgnoreCase)) continue;
                 try
                 {
-                    Directory.Delete(entry, recursive: true);
+                    if (File.GetAttributes(entry).HasFlag(FileAttributes.ReparsePoint)) continue;
+                    var setup = Path.Combine(entry, InstallerFileName(name));
+                    if (!File.Exists(setup) && !File.Exists(setup + ".part")) continue;
+                    Delete(setup + ".part");
+                    Delete(setup);
+                    Directory.Delete(entry);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    // Skip a folder held by a running setup or scanner.
+                    // Leave unrelated files and folders held by a running setup or scanner alone.
                 }
             }
         }
@@ -311,6 +328,9 @@ internal sealed class UpdateInstaller
             // Never turn temp cleanup into an app or update failure.
         }
     }
+
+    private static string InstallerFileName(string versionDirName) =>
+        $"dsh-mobile-windows-{versionDirName}-win-x64-setup.exe";
 
     /// <summary>
     /// Launch the installer through the shell and let it outlive this process.
@@ -366,14 +386,12 @@ internal sealed class UpdateInstaller
         }
 
         var versionDirName = UpdatePayload.SafeFileName("v" + release.Version, "update");
-        CleanupStaleDownloads(_tempRoot, keepDirectoryName: versionDirName);
         var directory = Path.Combine(_tempRoot, versionDirName);
+        FileStream downloadLock;
         try
         {
-            // A clean folder per update: a leftover partial file must never be mistaken
-            // for the payload of this run.
-            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
-            Directory.CreateDirectory(directory);
+            Directory.CreateDirectory(_tempRoot);
+            downloadLock = LockDownloads(_tempRoot);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -381,40 +399,55 @@ internal sealed class UpdateInstaller
                 string.Format(Strings.Update_TempDirFailed, directory), error.Message));
         }
 
+        using var heldLock = downloadLock;
+        try
+        {
+            if (Directory.CreateDirectory(directory).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return Failed(new UpdateFailure(string.Format(Strings.Update_TempDirFailed, directory)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Failed(new UpdateFailure(string.Format(Strings.Update_TempDirFailed, directory), error.Message));
+        }
+        CleanupVersionFolders(_tempRoot, versionDirName);
+
         progress?.Report(new UpdateProgress(UpdateStage.Download, 0, null));
-        var fileName = UpdatePayload.SafeFileName(Path.GetFileName(setupUri.LocalPath), "setup.exe");
+        var fileName = InstallerFileName(versionDirName);
         var download = await DownloadAsync(setupUri, directory, fileName, progress, ct).ConfigureAwait(false);
         if (download.Failure is { } downloadFailure) return Failed(downloadFailure);
         var file = download.File!;
 
-        var checksum = await DownloadTextAsync(checksumUri, ct).ConfigureAwait(false);
-        if (checksum.Failure is { } checksumFailure)
-        {
-            Delete(file.Path);
-            return Failed(checksumFailure);
-        }
-
-        progress?.Report(new UpdateProgress(UpdateStage.Verify, file.Bytes, file.Bytes));
-        UpdateFailure? verifyFailure;
+        var readyToLaunch = false;
         try
         {
-            verifyFailure = await VerifyAsync(file.Path, checksum.Text, ct).ConfigureAwait(false);
+            var checksum = await DownloadTextAsync(checksumUri, ct).ConfigureAwait(false);
+            if (checksum.Failure is { } checksumFailure) return Failed(checksumFailure);
+
+            progress?.Report(new UpdateProgress(UpdateStage.Verify, file.Bytes, file.Bytes));
+            var verifyFailure = await VerifyAsync(file.Path, checksum.Text, ct).ConfigureAwait(false);
+            if (verifyFailure is not null) return Failed(verifyFailure);
+
+            progress?.Report(new UpdateProgress(UpdateStage.Launch, file.Bytes, file.Bytes));
+            ct.ThrowIfCancellationRequested();
+            readyToLaunch = true;
         }
         catch (OperationCanceledException error)
         {
-            Delete(file.Path);
             return Failed(Stopped(ct, Strings.Update_StepVerify, error));
         }
-        if (verifyFailure is not null)
+        finally
         {
-            Delete(file.Path);
-            return Failed(verifyFailure);
+            if (!readyToLaunch) Delete(file.Path);
         }
 
-        progress?.Report(new UpdateProgress(UpdateStage.Launch, file.Bytes, file.Bytes));
         try
         {
             _launcher(file.Path, UpdatePayload.SilentInstallArguments(installDirectory));
+        }
+        catch (OperationCanceledException error) when (ct.IsCancellationRequested)
+        {
+            Delete(file.Path);
+            return Failed(Stopped(ct, Strings.Update_StepVerify, error));
         }
         catch (Exception error)
         {
@@ -470,7 +503,7 @@ internal sealed class UpdateInstaller
     {
         var path = Path.Combine(directory, fileName);
         var partial = path + ".part";
-        var complete = false;
+        var ownsPartial = false;
         FileStream? target = null;
         try
         {
@@ -484,7 +517,9 @@ internal sealed class UpdateInstaller
 
             var total = response.Content.Headers.ContentLength;
             using var source = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            target = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            // Never truncate a pre-existing file or follow a link placed at the partial path.
+            target = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            ownsPartial = true;
 
             var buffer = new byte[81920];
             long received = 0;
@@ -523,7 +558,7 @@ internal sealed class UpdateInstaller
                     UpdateCheck.ReleasesPage)));
             }
             File.Move(partial, path, overwrite: true);
-            complete = true;
+            ownsPartial = false;
             return new DownloadOutcome(new UpdateDownload(path, received), null);
         }
         catch (OperationCanceledException error)
@@ -542,7 +577,7 @@ internal sealed class UpdateInstaller
         finally
         {
             if (target is not null) await target.DisposeAsync().ConfigureAwait(false);
-            if (!complete) Delete(partial);
+            if (ownsPartial) Delete(partial);
         }
     }
 
@@ -583,7 +618,7 @@ internal sealed class UpdateInstaller
         {
             return (null, Stopped(ct, Strings.Update_StepChecksumDownload, error));
         }
-        catch (HttpRequestException error)
+        catch (Exception error) when (error is HttpRequestException or IOException)
         {
             return (null, NetworkFailure(error));
         }

@@ -72,7 +72,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 
 ### Updates
 
-- **Update in place**: the bottom of the settings page checks for a newer `windows-v*` release. When that release ships an installer, the button becomes "Update to x.y.z"; clicking it downloads the installer (with progress and a cancel button), verifies it against the published `.sha256` file, then starts the installer and exits. A mismatch deletes the download and never runs it. The installer is pinned to the current folder so pairings, settings and logs in `data\` stay; reopen the client when it finishes. A release that only ships the portable zip gets a link to the download page instead.
+- **Update in place**: The client checks for new `windows-v*` releases quietly at startup. A manual check at the bottom of Settings takes priority. The button changes to “Update to x.y.z” only when the release includes both an installer and its `.sha256` file. Click it to download the installer with progress and cancellation. The client starts the installer and exits after verification, and removes the download if verification fails or is interrupted. The installer targets the current folder and preserves pairings, settings and logs in `data\`. If either asset is missing, open that version’s release page to download it manually.
 
 ### Security
 

@@ -983,7 +983,7 @@ EndpointId: {0}
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>버전 {0}에 SHA-256 검증 파일이 없어 설치 패키지의 무결성을 확인할 수 없으므로 설치를 취소했습니다. 직접 내려받으십시오: {1}</value>
+    <value>버전 {0}에 SHA-256 검증 파일이 없어 설치 패키지의 무결성을 확인할 수 없습니다. 직접 내려받으십시오: {1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">
