@@ -20,7 +20,7 @@
  * what proves a link resolves rather than merely looking plausible.
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,12 +38,30 @@ if (typeof WINDOWS_VERSION !== 'string' || WINDOWS_VERSION === '') {
   process.exit(1)
 }
 
+// Older Android releases shared the plugin's v prefix. Only accept the published tag.
+const { version: androidVersion, versionCode, releaseTag } = ANDROID_DESCRIPTOR
+if (releaseTag !== `v${androidVersion}` && releaseTag !== `android-v${androidVersion}`) {
+  console.error('readme release links failed: Android releaseTag must match its version with v or android-v prefix')
+  process.exit(1)
+}
+
 /** Track tag -> the version string the tag must equal. */
 const tracks = new Map([
   [`v${PLUGIN_VERSION}`, PLUGIN_VERSION],
-  [`android-v${ANDROID_DESCRIPTOR.version}`, ANDROID_DESCRIPTOR.version],
+  [releaseTag, androidVersion],
   [`windows-v${WINDOWS_VERSION}`, WINDOWS_VERSION],
 ])
+
+// Match the exact published filename and tag, even when two tracks have the same version.
+const assetTags = new Map([[`dsh-mobile-${PLUGIN_VERSION}.tgz`, `v${PLUGIN_VERSION}`]])
+for (const suffix of ['', '-iroh']) {
+  const base = `dsh-mobile-android-v${androidVersion}${suffix}`
+  for (const extension of ['.apk', '.apk.sha256', '-dependencies.txt']) assetTags.set(base + extension, releaseTag)
+}
+for (const suffix of ['.zip', '-setup.exe']) {
+  const asset = `dsh-mobile-windows-v${WINDOWS_VERSION}-win-x64${suffix}`
+  for (const extension of ['', '.sha256']) assetTags.set(asset + extension, `windows-v${WINDOWS_VERSION}`)
+}
 
 /** This repository's own releases; anything else belongs to another owner. */
 const OWN_REPO = 'github.com/saya-ch/dsh-mobile/releases'
@@ -82,12 +100,18 @@ const linked = new Map()
 const CLAIMS = [
   { pattern: /当前正式版本[：:]\s*([0-9][0-9A-Za-z.-]*)/gu, expected: PLUGIN_VERSION, what: 'plugin' },
   { pattern: /Current stable release:\s*([0-9][0-9A-Za-z.-]*)/gu, expected: PLUGIN_VERSION, what: 'plugin' },
-  { pattern: /<b>Android App\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: ANDROID_DESCRIPTOR.version, what: 'Android' },
+  { pattern: /<b>Android App\s+v?([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: androidVersion, what: 'Android' },
   { pattern: /<b>Windows 客户端\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
   { pattern: /<b>Windows client\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
   { pattern: /(?:windows-v\*|独立发布)[^。.\n]*?当前(?:版本)?\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
   { pattern: /(?:windows-v\*|Independent release)[^.\n]*?currently\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
 ]
+
+// The native project may already contain a candidate build. The manuals describe the published APK.
+const appClaims = new Map([
+  ['apps/mobile/README.md', /^The current stable app is\s+(?:\*\*)?v?(\d+\.\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?)(?:\*\*)?(?:\s+\(build\s+(?:\*\*)?(\d+)(?:\*\*)?\))?/u],
+  ['apps/mobile/README.zh-CN.md', /^当前正式 App 为\s+(?:\*\*)?v?(\d+\.\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?)(?:\*\*)?(?:[；;]\s*构建号为\s*(?:\*\*)?(\d+)(?:\*\*)?)?/u],
+])
 
 for (const document of documents) {
   const text = read(document)
@@ -115,15 +139,27 @@ for (const document of documents) {
         continue
       }
 
-      // The version, not just the track prefix: a copied URL keeps the old number in its
-      // file name when the tag is edited by hand.
+      // A copied URL can keep the old version in the file name even after its tag changes.
       const version = tracks.get(tag)
-      if (!asset.includes(version)) {
+      if (assetTags.get(asset) !== tag) {
         problems.push(`${where}: asset ${asset} does not carry version ${version}`)
       }
 
       if (!linked.has(tag)) linked.set(tag, new Set())
       linked.get(tag).add(asset)
+    }
+
+    const app = appClaims.get(document)?.exec(raw) ?? (appClaims.has(document)
+      ? /^(?:The verified stable release is|已核验的正式版本为) \[Android ([\w.+-]+)\]\([^)]+\)[,，]\s*(?:build|构建)\s*(?:\*\*)?(\d+)/u.exec(raw)
+      : null)
+    if (app) {
+      const [, version, build] = app
+      if (version !== androidVersion) {
+        problems.push(`${where}: Android version says ${version}, this tree declares ${androidVersion}`)
+      }
+      if (build !== undefined && build !== String(versionCode)) {
+        problems.push(`${where}: Android build says ${build}, this tree declares ${versionCode}`)
+      }
     }
 
     for (const claim of CLAIMS) {
