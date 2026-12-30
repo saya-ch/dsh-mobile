@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 
 const arguments_ = process.argv.slice(2)
@@ -43,6 +45,43 @@ async function sourceFilesUnder(relativeDirectory) {
     }
   }
   return files
+}
+
+function endsSettingsInject(source, offset) {
+  // Consume trivia one piece at a time, so a terminator cannot backtrack into
+  // a line comment or skip past the first closing delimiter of a block comment.
+  const whitespaceOrLineComment = /(?:\s+|\/\/[^\r\n\u2028\u2029]*)/uy
+  for (;;) {
+    whitespaceOrLineComment.lastIndex = offset
+    if (whitespaceOrLineComment.test(source)) {
+      offset = whitespaceOrLineComment.lastIndex
+    } else if (source.startsWith('/*', offset)) {
+      const end = source.indexOf('*/', offset + 2)
+      if (end === -1) return false
+      offset = end + 2
+    } else {
+      // The supported literal ends here, not at the end of a larger expression.
+      return /^(?:;|\b(?:export|import|const|let|function|class)\b|$)/u.test(source.slice(offset))
+    }
+  }
+}
+
+function hasSettingsRemoteInject(source) {
+  const declaration = /(\bexport\s+const\s+)inject(\s*=\s*\[\s*'remote'\s*,\s*'remote[.:]settings'\s*\])/gu
+  let binding = '__dshMobileSettingsInject'
+  while (source.includes(binding)) binding += '_'
+  const renamed = source.replace(declaration, (match, prefix, initializer, offset) =>
+    endsSettingsInject(source, offset + match.length) ? `${prefix}${binding}${initializer}` : match)
+  if (renamed === source) return false
+
+  // Only a real top-level declaration creates the renamed binding. V8 resolves
+  // this alias at syntax-check time, without loading imports or executing code.
+  const input = stripTypeScriptTypes(`${renamed}\nexport { ${binding} as ${binding}Probe }\n`)
+  const check = spawnSync(process.execPath, ['--check', '--input-type=module'], {
+    input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2_000,
+  })
+  if (check.error) throw check.error
+  return check.status === 0
 }
 
 const root = await json('package.json')
@@ -264,8 +303,10 @@ if (directSettingsTrust && !remoteSettingsTrust && !hostSettingsMirror) {
   const rendererSource = await text('packages/client/ui-renderer/src/client/index.ts')
   const remotesSource = await text('packages/api/remotes/src/client/index.ts')
   const gatewaySource = await text('packages/api/gateway/src/client/index.ts')
+  if (!hasSettingsRemoteInject(settingsSource)) {
+    throw new Error('DSH settings Remote trust contract changed: missing remote.settings or remote:settings injection')
+  }
   for (const [source, label, declarations] of [
-    [settingsSource, 'settings Remote trust', ["export const inject = ['remote', 'remote.settings']"]],
     [rendererSource, 'UI renderer trust ordering', [
       usesModules ? "export const inject: string[] = ['modules']" : 'export const inject: string[] = []',
       'new SlotRegistry(ctx)',

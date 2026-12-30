@@ -88,10 +88,10 @@ function sourceFixture(version = '0.1.2-alpha.2', architecture: 'renderer-v2' | 
   return sources
 }
 
-function hostSettingsFixture(version = '0.2.1-alpha.3'): Record<string, string> {
+function hostSettingsFixture(version = '0.2.1-alpha.3', serviceKey = 'remote.settings'): Record<string, string> {
   const sources = sourceFixture(version)
   sources['packages/client/ui-settings/src/client/index.ts'] = [
-    "export const inject = ['remote', 'remote.settings']",
+    `export const inject = ['remote', '${serviceKey}']`,
     'const mirror = new SettingsDescribeMirror(ctx)',
     'new ConfigForms(ctx, { mirror, schema })',
   ].join('\n')
@@ -170,6 +170,81 @@ describe('DSH source compatibility gate', () => {
     const result = await check(hostSettingsFixture(version))
     expect(result.status).toBe(0)
     expect(result.output).toContain(`DSH compatibility ok: ${version} (renderer-v2)`)
+  })
+
+  it('accepts the colon-scoped settings Remote dependency', async () => {
+    const result = await check(hostSettingsFixture('0.4.1-alpha.1', 'remote:settings'))
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
+  })
+
+  it('rejects an unrelated colon-scoped Remote dependency', async () => {
+    const result = await check(hostSettingsFixture('0.4.1-alpha.1', 'remote:other'))
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it.each([
+    ['a line comment', "// export const inject = ['remote', 'remote:settings'];"],
+    ['a block comment', "/*\nexport const inject = ['remote', 'remote.settings'];\n*/"],
+    ['a quoted string', `const example = "export const inject = ['remote', 'remote:settings'];"`],
+    ['a multiline template', "const example = `\nexport const inject = ['remote', 'remote.settings'];\n`"],
+    ['a nested template', "const example = `${`\nexport const inject = ['remote', 'remote:settings'];\n`}`"],
+  ])('does not count a settings inject example in %s as a declaration', async (_label, example) => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = `${example}\n${sources[path]!.replace("'remote.settings'", "'remote:other'")}`
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it.each([
+    '.slice(0, 1)',
+    '\n  .slice(0, 1)',
+    ' // migration;\n.slice(0, 1)',
+    ' // migration;\r\n.slice(0, 1)',
+    ' // migration;\r.slice(0, 1)',
+    ' // migration;\u2028.slice(0, 1)',
+    ' // migration;\u2029.slice(0, 1)',
+    ' /* first */.slice(0, 1) /* second */;',
+  ])('rejects a settings injection array modified by %j', async suffix => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = sources[path]!.replace("'remote:settings']", `'remote:settings']${suffix}`)
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it.each([
+    ' // migration;',
+    ' // separated by a line separator\u2028;',
+    ' // separated by a paragraph separator\u2029;',
+    ' /* first */ /* second */;',
+    ' /* block before line */ // migration;\n /* block after line */',
+  ])('accepts a standalone settings injection array with trailing trivia %j', async suffix => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = sources[path]!.replace("'remote:settings']", `'remote:settings']${suffix}`)
+    const result = await check(sources)
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
+  })
+
+  it('checks a settings export without executing the upstream module', async () => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = [
+      "import type { Context } from './not-present.ts'",
+      "import './not-present.js'",
+      "const example = `export const inject = ['remote', 'remote.settings'];`",
+      sources[path],
+      "throw new Error('upstream must not execute')",
+    ].join('\n')
+    const result = await check(sources)
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
   })
 
   it.each([

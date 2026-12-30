@@ -523,6 +523,8 @@ const CONNECTION_MODULE = '@deepseek-ai/dsh-client-connection'
 const RUNTIME_MODULE = '@deepseek-ai/dsh-client-runtime'
 const RENDERER_MODULE = '@deepseek-ai/dsh-client-ui-renderer'
 const SIDEBAR_MODULE = '@deepseek-ai/dsh-client-ui-sidebar'
+const DOCUMENT_PREVIEW_MODULE = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
+const CODE_VIEWER_MODULE = '@deepseek-ai/dsh-client-ui-code-viewer'
 const SETTINGS_MODULE = '@deepseek-ai/dsh-client-ui-settings'
 const SETTINGS_GENERAL_MODULE = '@deepseek-ai/dsh-client-ui-settings-general'
 const API_GATEWAY_MODULE = '@deepseek-ai/dsh-api-gateway'
@@ -776,6 +778,9 @@ function clientModuleDependencies(entry: BootGraphEntry): readonly string[] {
     }
     for (const dependency of edges ?? []) dependencies.add(dependency.endsWith('/client') ? dependency.slice(0, -'/client'.length) : dependency)
   }
+  // Document preview can use the code viewer without a declared boot edge.
+  // Catalog and exclusion checks only act on edges to installed modules.
+  if (entry.id === DOCUMENT_PREVIEW_MODULE) dependencies.add(CODE_VIEWER_MODULE)
   return Object.freeze([...dependencies])
 }
 
@@ -793,7 +798,7 @@ function clientModulePhases(entries: readonly BootGraphEntry[], batches: readonl
   return phases
 }
 
-/** Read only installed module ids and declared edges from the same boot parser used for serving. */
+/** Read only installed module ids and their dependencies from the same boot parser used for serving. */
 export function describeMobileClientModules(html: string): readonly ClientModuleEntry[] {
   const plan = parseMobileBootPlan(html)
   const ids = new Set(plan.entries.map(entry => entry.id))
