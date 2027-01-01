@@ -4,6 +4,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## Windows 0.1.12 - 2027-01-01
+
+### Windows client (`windows-v*` track)
+
+- Remove any stale non-reparse `.part` file left in the current version's update folder while holding `.update.lock` so a crashed previous download no longer blocks retries of the same version. Keep `DownloadAsync` strict (`FileMode.CreateNew`) and preserve unrelated files.
+- Reject a reparse-point update temp root (`%TEMP%\dsh-mobile-updates`) in both `InstallAsync` and `CleanupStaleDownloads`.
+
 ## Android 0.8.20 - 2027-01-01
 
 ### Android App (`android-v*` track)

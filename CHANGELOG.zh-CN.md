@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+## Windows 0.1.12 - 2027-01-01
+
+### Windows 客户端（`windows-v*` 通道）
+
+- 在持有 `.update.lock` 且确认目录非重解析点后，安全清理当前版本更新目录中残留的非重解析点 `.part` 文件，避免上次进程崩溃后同版本更新重试一直被阻塞；`DownloadAsync` 仍保持 `FileMode.CreateNew` 且保留无关文件。
+- 在 `InstallAsync` 与 `CleanupStaleDownloads` 中拒绝重解析点更新临时根目录（`%TEMP%\dsh-mobile-updates`）。
+
 ## Android 0.8.20 - 2027-01-01
 
 ### Android 客户端（`android-v*` 通道）

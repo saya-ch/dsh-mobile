@@ -466,6 +466,46 @@ public sealed class UpdateInstallerTests : IDisposable
     }
 
     [Fact]
+    public async Task StalePartialInCurrentVersionFolderDoesNotBlockRetry()
+    {
+        var directory = Path.Combine(_root, "v0.1.2");
+        Directory.CreateDirectory(directory);
+        var setup = Path.Combine(directory, "dsh-mobile-windows-v0.1.2-win-x64-setup.exe");
+        var partial = setup + ".part";
+        await File.WriteAllBytesAsync(partial, Encoding.UTF8.GetBytes("interrupted download"));
+
+        var launcher = new RecordingLauncher();
+        var installer = Installer(HappyHandler(), launcher: launcher.Launch);
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.True(outcome.Ok);
+        Assert.Single(launcher.Calls);
+        Assert.Equal(setup, launcher.Calls[0].Path);
+        Assert.False(File.Exists(partial));
+        Assert.Equal(Payload, await File.ReadAllBytesAsync(setup));
+    }
+
+    [Fact]
+    public async Task RetryPreservesUnrelatedFilesInCurrentVersionFolder()
+    {
+        var directory = Path.Combine(_root, "v0.1.2");
+        Directory.CreateDirectory(directory);
+        var setup = Path.Combine(directory, "dsh-mobile-windows-v0.1.2-win-x64-setup.exe");
+        var partial = setup + ".part";
+        var unrelated = Path.Combine(directory, "notes.txt");
+        await File.WriteAllBytesAsync(partial, Encoding.UTF8.GetBytes("interrupted download"));
+        await File.WriteAllTextAsync(unrelated, "keep");
+
+        var launcher = new RecordingLauncher();
+        var installer = Installer(HappyHandler(), launcher: launcher.Launch);
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.True(outcome.Ok);
+        Assert.False(File.Exists(partial));
+        Assert.Equal("keep", await File.ReadAllTextAsync(unrelated));
+    }
+
+    [Fact]
     public async Task NonHttpsSetupOrChecksumUrlIsRejectedWithoutLaunching()
     {
         var launcher = new RecordingLauncher();

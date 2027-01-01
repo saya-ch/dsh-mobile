@@ -290,6 +290,7 @@ internal sealed class UpdateInstaller
         try
         {
             if (!Directory.Exists(tempRoot)) return;
+            if (File.GetAttributes(tempRoot).HasFlag(FileAttributes.ReparsePoint)) return;
             using var downloadLock = LockDownloads(tempRoot);
             CleanupVersionFolders(tempRoot, keepDirectoryName);
         }
@@ -390,7 +391,8 @@ internal sealed class UpdateInstaller
         FileStream downloadLock;
         try
         {
-            Directory.CreateDirectory(_tempRoot);
+            if (Directory.CreateDirectory(_tempRoot).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return Failed(new UpdateFailure(string.Format(Strings.Update_TempDirFailed, directory)));
             downloadLock = LockDownloads(_tempRoot);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -410,9 +412,10 @@ internal sealed class UpdateInstaller
             return Failed(new UpdateFailure(string.Format(Strings.Update_TempDirFailed, directory), error.Message));
         }
         CleanupVersionFolders(_tempRoot, versionDirName);
+        var fileName = InstallerFileName(versionDirName);
+        DeleteStalePartial(Path.Combine(directory, fileName + ".part"));
 
         progress?.Report(new UpdateProgress(UpdateStage.Download, 0, null));
-        var fileName = InstallerFileName(versionDirName);
         var download = await DownloadAsync(setupUri, directory, fileName, progress, ct).ConfigureAwait(false);
         if (download.Failure is { } downloadFailure) return Failed(downloadFailure);
         var file = download.File!;
@@ -655,6 +658,23 @@ internal sealed class UpdateInstaller
                 error.Message);
 
     private static UpdateOutcome Failed(UpdateFailure failure) => new(false, failure);
+
+    /// <summary>
+    /// Best-effort removal of a stale partial file left in the current version folder by
+    /// a crashed previous run; called while holding the update lock.
+    /// </summary>
+    private static void DeleteStalePartial(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Leave a locked or inaccessible partial file alone; DownloadAsync will report it.
+        }
+    }
 
     /// <summary>
     /// Best-effort delete of a download; a file the user or an antivirus holds open must
