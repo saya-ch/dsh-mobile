@@ -4,17 +4,19 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Windows
-
-- Check for updates quietly on startup and give manual checks priority. Offer in-place updates when both the installer and its checksum are available. Clean up interrupted downloads and failed verification attempts.
-- Add a 45 s `HeartbeatReadTimeout` in `BackgroundEventWatcher`, enable TCP keep-alive, support `phone-sim` stdin `network-change`, use non-destructive reconnect, and react to `NetworkAvailabilityChanged` with bounded recovery budgets and a direct resume probe.
-
 ### Android
 
 - Serialize completion delivery and its receipt on the main thread. Recover completion reminders from a reconnect snapshot when a previous attempt was observed, and retain bounded history across ordinary background-reminder disable. Legacy `task-notify` events without attempt timestamps still cannot distinguish an unseen retry from a duplicate after cache eviction; real HyperOS/watch verification remains pending.
 - Wake the latest deferred network probe when ordinary work releases the shared executor instead of leaving the last network event stalled.
 - Use a single completion publisher when Background task reminders are active: `TaskProgressLiveUpdate` yields `DONE` delivery while preserving `FAILED`/`CANCELLED`, applies `setOnlyAlertOnce(true)` and `VISIBILITY_PRIVATE`, and records background completion so later polls or disabling reminders do not repost. Add the **Generic task reminders** privacy option in Android Settings ([#629](https://github.com/saya-ch/dsh-mobile/issues/629), reported by `@pufpaf415-coder`).
 - Add bounded in-place QUIC self-healing, react to `home_relay_status` changes, tear down dead carriers, handle `onLinkPropertiesChanged`, and fix `LatestProbeScheduler` cancellation/coalescing.
+
+## Windows 0.1.11 - 2027-01-01
+
+### Windows client (`windows-v*` track)
+
+- Pin `dsh-mobile-iroh@0.1.0-alpha.5` (`win32-x64`), sync strict relay policies (`relayPolicy`: `custom-only` / `relay-only`) with `phone-sim`, add a 45 s `HeartbeatReadTimeout` in `BackgroundEventWatcher`, enable TCP keep-alive, support `phone-sim` stdin `network-change`, use non-destructive reconnect, and react to `NetworkAvailabilityChanged` with bounded recovery budgets and a direct resume probe.
+- Check for updates quietly on startup and give manual checks priority. Offer in-place updates when both the installer and its checksum are available. Clean up interrupted downloads and failed verification attempts.
 
 ## 0.9.25 - 2027-01-01
 

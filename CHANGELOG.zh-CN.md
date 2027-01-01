@@ -4,17 +4,19 @@
 
 ## Unreleased
 
-### Windows
-
-- 启动时静默检查更新，手动检查优先。同时提供安装包和校验文件时才显示应用内更新按钮。下载中断或校验失败时清理本次下载的文件。
-- 在 `BackgroundEventWatcher` 中新增 45 秒 `HeartbeatReadTimeout`，启用 TCP keep-alive，支持 `phone-sim` stdin `network-change`，采用非破坏性重连，并响应 `NetworkAvailabilityChanged`、有界恢复预算与直接唤醒探测。
-
 ### Android
 
 - 在主线程串行发布完成提醒并记录交付凭证；已有前次尝试快照时，重连仅收到完成快照也能补报。普通关闭后台提醒会保留有界历史。旧 `task-notify` 不含尝试时间，缓存被清后无法区分从未观察到的新重试与重复事件；HyperOS 和手表实测仍待完成。
 - 普通任务释放共用执行器时唤醒最新的网络探测，避免最后一次网络变更一直停留在待执行槽中。
 - 后台任务提醒启用时改为单点发送完成通知：`TaskProgressLiveUpdate` 将 `DONE` 交给后台提醒发布器（保留 `FAILED`/`CANCELLED`），并应用 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`、记录后台完成状态以免后续轮询或关闭提醒时重复发送。Android 设置新增 **通用任务提醒文本** 隐私选项（[#629](https://github.com/saya-ch/dsh-mobile/issues/629)，由 `@pufpaf415-coder` 报告）。
 - 新增有界原地 QUIC 自愈、响应 `home_relay_status` 变化、清理失效传输载体、处理 `onLinkPropertiesChanged`，并修复 `LatestProbeScheduler` 取消与合并逻辑。
+
+## Windows 0.1.11 - 2027-01-01
+
+### Windows 客户端（`windows-v*` 通道）
+
+- 固定 `dsh-mobile-iroh@0.1.0-alpha.5`（`win32-x64`），同步严格中继策略（`relayPolicy`：`custom-only` / `relay-only`），在 `BackgroundEventWatcher` 中新增 45 秒 `HeartbeatReadTimeout`，启用 TCP keep-alive，支持 `phone-sim` stdin `network-change`，采用非破坏性重连，并响应 `NetworkAvailabilityChanged`、有界恢复预算与直接唤醒探测。
+- 启动时静默检查更新，手动检查优先。同时提供安装包和校验文件时才显示应用内更新按钮。下载中断或校验失败时清理本次下载的文件。
 
 ## 0.9.25 - 2027-01-01
 
