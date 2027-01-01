@@ -25,13 +25,14 @@ On POSIX systems, existing directory/file ownership and modes are verified witho
 
 ## Parent stdio protocol, version 1
 
-Every newline-terminated UTF-8 command includes `"version":1`. Unknown/duplicate fields, explicit nulls, unsupported commands and lines over 16 KiB are rejected. Invalid commands stop the sidecar rather than leaving a parent with uncertain authorization state. Commands contain no gateway/DSH credential injection operation.
+Every newline-terminated UTF-8 command includes `"version":1`. Unknown/duplicate fields, explicit nulls, unsupported commands and lines over 16 KiB are rejected. Invalid commands stop `host` rather than leaving a parent with uncertain authorization state; on `phone-sim`, an invalid stdin line only exits its optional `network-change` stdin listener, leaving the session running. Commands contain no gateway/DSH credential injection operation.
 
 | Command | Additional fields |
 | --- | --- |
 | `pairing-begin` | None |
 | `device-list` | None |
 | `device-forget` | `id`: canonical authenticated EndpointId |
+| `network-change` | None (in-place recovery on `host` from `0.1.0-alpha.4` and on `phone-sim` from `0.1.0-alpha.5`) |
 | `shutdown` | None |
 
 Every stdout event includes `"version":1` and `type`.
@@ -47,15 +48,37 @@ Every stdout event includes `"version":1` and `type`.
 | `peer-disconnected` | `peer` |
 | `proxy-opened` | `peer` (first accepted proxy attempt per connection) |
 | `devices` | `devices`: `{id,name,paired_at,online}[]` |
-| `error` | `code`, `message` (sanitized, not the original command) |
+| `relay-probes` | `probes`: `{url,https,qad,selected}[]` (opt-in via `--relay-probes`) |
+| `relay-recovered` | None (opt-in via `--relay-recovery`) |
+| `error` | `code`, `message` (sanitized, not the original command), optional `fatal` boolean (absent means fatal) |
 | `stopped` | None |
 | `proxy-ready` | `origin` (phone-sim only, after handshake ACK and successful local bind) |
+
+### Relay flags (`host` and `phone-sim`)
+
+| Flag | Applies to | Purpose |
+| --- | --- | --- |
+| `--relay-url <origin>` | `host`, `phone-sim` | Repeatable custom/official `https://` relay origin (defaults to n0 relays when omitted) |
+| `--relay-policy <mixed\|custom-only\|relay-only>` | `host`, `phone-sim` | Relay enforcement policy (`mixed` default). Strict policies disable public discovery and n0 fallback |
+| `--relay-recovery` | `host` | Opt in to `relay-recovered` stdout events after a reported outage recovers |
+| `--relay-fallback-n0` | `host` | `official` mode only: migrate `dsh-mobile-iroh/1` peers stuck on the punch-only relay for 10 s to a lazy pure-n0 endpoint |
+| `--relay-probes` | `host` | Opt in to independent `relay-probes` stdout diagnostic events (`https` `/ping`, `qad`, `selected`) |
+
+From `0.1.0-alpha.5`, `phone-sim` accepts stdin `network-change` commands (`{"version":1,"type":"network-change"}`) to trigger in-place network recovery without restarting the sidecar.
 
 The pairing code is an intentional private control response for the owning parent; do not mirror it into telemetry or human-readable logs. Device and path events contain identifiers/network addresses, not DSH credentials or model content. Proxy payloads are never logged.
 
 ## Peer protocol
 
-ALPN is `dsh-mobile-iroh/0`. Every first control or proxy-stream line requires `"version":1`; the decoder is shared by host, Android transport and phone-sim. A new peer sends `pair` with a six-ASCII-digit `code` and a trimmed 1–64 character `name`. Only a successful private-state write permits `pair-ok`. A paired peer sends `hello` with `name` and must receive `hello-ok` before exposing its local proxy. Unknown fields and extra post-handshake control messages are rejected.
+ALPNs negotiated by this carrier:
+
+- `dsh-mobile-iroh/0` — legacy v0 peer protocol.
+- `dsh-mobile-iroh/1` — v1 protocol used for `mixed` mode and official fallback-capable peers.
+- `dsh-mobile-iroh/1-drain` (`ALPN_DRAIN`) — accepted only by the lazy pure-n0 fallback endpoint during migration so new streams use the migrated connection while already-started old streams drain naturally; ordinary reconnects still replace the previous session.
+- `dsh-mobile-iroh/1/custom-only` — strict `custom-only` policy (hole-punched direct paths and configured custom relays only; no n0 discovery or fallback).
+- `dsh-mobile-iroh/1/relay-only` — strict `relay-only` policy (configured custom relays only; no direct IP transports, QAD, port mapping, n0 discovery or fallback).
+
+Every first control or proxy-stream line requires `"version":1`; the decoder is shared by host, Android transport and phone-sim. A new peer sends `pair` with a six-ASCII-digit `code` and a trimmed 1–64 character `name`. Only a successful private-state write permits `pair-ok`. A paired peer sends `hello` with `name` and must receive `hello-ok` before exposing its local proxy. Unknown fields and extra post-handshake control messages are rejected.
 
 The control stream remains owned for the entire connection. EOF, protocol error, replacement or revocation closes the connection and all proxy tasks. A later connection generation cannot be removed by an older handler's teardown. An already paired endpoint can explicitly pair again with a fresh valid pairing window, which permits recovery when gateway authorization failed after transport pairing; this updates the existing row, does not duplicate it and never bypasses the new code. `device-forget` persists revocation before changing in-memory authorization or closing the targeted peer; a persistence failure stops the host rather than reporting success. Other peers are not revoked.
 
@@ -63,7 +86,9 @@ Each later bidirectional stream begins with `{"version":1,"type":"proxy"}` plus 
 
 ## Downloaded release and pin
 
-The plugin does not build this crate on the user's machine. It downloads the pinned `dsh-mobile-iroh 0.1.0-alpha.3` release for the current platform from the npm CDN, verifies the byte length and SHA-256, and only then promotes the executable into plugin-private storage; an already installed companion with a verified copy is reused instead of downloading. The authoritative bytes and hashes are `src/iroh-component.ts` line 19 (`IROH_VERSION`) and lines 40-67 (`IROH_COMPONENT_RELEASES`, per-platform entries: Windows x64 15,151,616 bytes, Linux x64 24,775,016 bytes, macOS x64 18,409,320 bytes, macOS arm64 17,959,312 bytes).
+The plugin does not build this crate on the user's machine. It downloads the pinned `dsh-mobile-iroh 0.1.0-alpha.5` release for the current platform from the npm CDN, verifies the byte length and SHA-256, and only then promotes the executable into plugin-private storage; an already installed companion with a verified copy is reused instead of downloading. The authoritative bytes and hashes are `src/iroh-component.ts` line 20 (`IROH_VERSION`) and lines 40-69 (`IROH_COMPONENT_RELEASES`, per-platform entries: Windows x64 16,056,320 bytes, Linux x64 25,794,888 bytes, macOS x64 19,295,224 bytes, macOS arm64 18,854,976 bytes).
+
+`0.1.0-alpha.5` is the currently published pin (including strict `--relay-policy`, `dsh-mobile-iroh/1-drain`, opt-in `--relay-probes`, multi-relay failover quarantine, and `phone-sim` stdin `network-change`), superseding the previous published `0.1.0-alpha.3` pin. `0.1.0-alpha.4` was an unpublished intermediate (`--relay-fallback-n0`, in-place `network-change`) folded into `0.1.0-alpha.5`.
 
 Local and CI builds use `npm run build:iroh-host` (`scripts/build-iroh-host.mjs`), not the debug command above. It builds the release profile through `native/Cargo.toml`, copies the binary from `native/target/release` to `bin/` under its published name (`dsh-mobile-iroh-host-win32-x64.exe` or `dsh-mobile-iroh-host-linux-x64`), checks the executable header and prints `bytes`/`sha256` for the release manifest. CI runs the same script in the repository's `iroh host` job (`.github/workflows/ci.yml`).
 

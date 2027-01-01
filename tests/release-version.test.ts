@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const checker = fileURLToPath(new URL('../scripts/check-release-version.mjs', import.meta.url))
+const linkChecker = fileURLToPath(new URL('../scripts/check-readme-release-links.mjs', import.meta.url))
 const roots: string[] = []
 const prefix = 'dsh-mobile-release-version-test-'
 const version = '0.5.6'
@@ -40,6 +41,11 @@ function releasedFiles(): Record<string, string> {
 }
 
 async function check(overrides: Record<string, string> = {}, tagged: boolean | 'android' = true, tag = `v${version}`): Promise<{ status: number | null; output: string }> {
+  const args = tagged === 'android' ? ['--android-tag-env'] : tagged ? ['--tag-env'] : []
+  return runChecker(checker, overrides, args, tag)
+}
+
+async function runChecker(script: string, overrides: Record<string, string>, args: string[] = [], tag = '') {
   const root = await mkdtemp(join(tmpdir(), prefix))
   roots.push(root)
   for (const [file, source] of Object.entries({ ...releasedFiles(), ...overrides })) {
@@ -47,15 +53,122 @@ async function check(overrides: Record<string, string> = {}, tagged: boolean | '
     await writeFile(join(root, file), source)
   }
   await mkdir(join(root, 'scripts'))
-  const copiedChecker = join(root, 'scripts', 'check-release-version.mjs')
-  await copyFile(checker, copiedChecker)
-  const result = spawnSync(process.execPath, [copiedChecker, ...(tagged === 'android' ? ['--android-tag-env'] : tagged ? ['--tag-env'] : [])], {
+  const copiedChecker = join(root, 'scripts', basename(script))
+  await copyFile(script, copiedChecker)
+  const result = spawnSync(process.execPath, [copiedChecker, ...args], {
     encoding: 'utf8', windowsHide: true, timeout: 10_000, env: { ...process.env, GITHUB_REF_NAME: tag },
   })
   if (result.error) throw result.error
   expect(result.signal).toBeNull()
   return { status: result.status, output: result.stdout + result.stderr }
 }
+
+describe('README release links', () => {
+  const windowsUrl = 'https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10'
+  const windowsAsset = 'dsh-mobile-windows-v0.1.10-win-x64-setup.exe.sha256'
+  const checkLinks = (overrides: Record<string, string> = {}) => runChecker(linkChecker, {
+    'apps/windows/DshMobile.Win/DshMobile.Win.csproj': '<Version>0.1.10</Version>',
+    'apps/mobile/release.json': JSON.stringify({ version: '0.8.18', versionCode: 111, releaseTag: 'android-v0.8.18' }),
+    'apps/mobile/README.md': 'The current stable app is **0.8.18** (build 111).',
+    'apps/mobile/README.zh-CN.md': '当前正式 App 为 **0.8.18**；构建号为 111。',
+    'README.md': `[Windows](${windowsUrl}/${windowsAsset})`,
+    'README.en.md': '[App](https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.18/dsh-mobile-android-v0.8.18-iroh.apk)',
+    ...overrides,
+  })
+
+  it('checks fixed asset names and independently versioned Funnel archives against their owning tracks', async () => {
+    const base = 'https://github.com/saya-ch/dsh-mobile/releases/download'
+    const plugin = `${base}/v${version}`
+    const manifest = JSON.stringify({ version, optionalDependencies: { 'dsh-mobile-funnel-win32-x64': '0.9.0' } })
+    const links = [
+      `${plugin}/dsh-mobile-plugin.sha256`,
+      `${plugin}/dsh-mobile-npm-sbom.cdx.json`,
+      `${plugin}/dsh-mobile-funnel-go-modules.txt`,
+      `${plugin}/dsh-mobile-funnel-win32-x64-0.9.0.tgz`,
+      `${base}/android-v0.8.18/dsh-mobile-android-release.json`,
+    ]
+    const current = await checkLinks({ 'package.json': manifest, 'README.md': links.join('\n') })
+    expect(current.status, current.output).toBe(0)
+    const stale = await checkLinks({ 'package.json': manifest, 'README.md': links.join('\n').replace('0.9.0.tgz', '0.9.1.tgz') })
+    expect(stale.status).not.toBe(0)
+  })
+
+  it('accepts independent releases, including an Android APK on its historical v tag', async () => {
+    const current = await checkLinks()
+    expect(current.status, current.output).toBe(0)
+    const historical = await checkLinks({
+      'apps/mobile/release.json': JSON.stringify({ version: '0.8.18', versionCode: 111, releaseTag: 'v0.8.18' }),
+      'README.en.md': '[App](https://github.com/saya-ch/dsh-mobile/releases/download/v0.8.18/dsh-mobile-android-v0.8.18.apk)',
+      'apps/mobile/README.md': 'The current stable app is **v0.8.18** (build 111).',
+      'apps/mobile/README.zh-CN.md': '当前正式 App 为 **v0.8.18**；构建号为 111。',
+    })
+    expect(historical.status, historical.output).toBe(0)
+  })
+
+  it('keeps Android downloads on their own tag when the plugin has the same version', async () => {
+    const sameVersion = { 'package.json': JSON.stringify({ version: '0.8.18' }) }
+    const apk = 'https://github.com/saya-ch/dsh-mobile/releases/download/v0.8.18/dsh-mobile-android-v0.8.18.apk'
+    const stale = await checkLinks({ ...sameVersion, 'README.en.md': `[App](${apk})` })
+    expect(stale.status).toBe(1)
+    const historical = await checkLinks({
+      ...sameVersion,
+      'apps/mobile/release.json': JSON.stringify({ version: '0.8.18', versionCode: 111, releaseTag: 'v0.8.18' }),
+      'README.en.md': `[App](${apk})`,
+    })
+    expect(historical.status, historical.output).toBe(0)
+  })
+
+  it('accepts both Android dependency reports under the published tag', async () => {
+    const base = 'https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.18/dsh-mobile-android-v0.8.18'
+    const result = await checkLinks({ 'README.en.md': `[Full](${base}-iroh-dependencies.txt)\n[Compat](${base}-dependencies.txt)` })
+    expect(result.status, result.output).toBe(0)
+  })
+
+  it('rejects the legacy tag when the Android descriptor names the separate release', async () => {
+    const result = await checkLinks({
+      'README.en.md': '[App](https://github.com/saya-ch/dsh-mobile/releases/download/v0.8.18/dsh-mobile-android-v0.8.18.apk)',
+    })
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('v0.8.18 is not this tree\'s release tag')
+  })
+
+  it.each(['alpha', 'alpha.beta', 'preview.1'])('compares the complete Windows prerelease %s', async suffix => {
+    const version = `0.1.10-${suffix}`
+    const files = {
+      'apps/windows/DshMobile.Win/DshMobile.Win.csproj': `<Version>${version}</Version>`,
+      'README.md': `[Windows](${windowsUrl}-${suffix}/${windowsAsset.replace('0.1.10', version)})`,
+    }
+    const result = await checkLinks(files)
+    expect(result.status, result.output).toBe(0)
+    const stale = await checkLinks({ ...files, 'README.md': files['README.md'].replace('-win-x64', '.extra-win-x64') })
+    expect(stale.status).toBe(1)
+    expect(stale.output).toContain(`does not carry version ${version}`)
+  })
+
+  it.each(['0.1.100', '10.1.10', '0.1.10.1', '0.1.10-alpha', '0.1.10-preview.1'])('rejects Windows asset version %s under the 0.1.10 tag', async assetVersion => {
+    const asset = windowsAsset.replace('0.1.10', assetVersion)
+    const result = await checkLinks({ 'README.md': `[Windows](${windowsUrl}/${asset})` })
+    expect(result.status).toBe(1)
+    expect(result.output).toContain(`asset ${asset} does not carry version 0.1.10`)
+  })
+
+  it.each([
+    ['apps/mobile/README.md', 'The current stable app is **0.8.18** (build 110).', 'build says 110'],
+    ['apps/mobile/README.md', 'The current stable app is **0.8.18** (build **110**).', 'build says 110'],
+    ['apps/mobile/README.zh-CN.md', '当前正式 App 为 **0.8.18**；构建号为 **110**。', 'build says 110'],
+    ['apps/mobile/README.zh-CN.md', '当前正式 App 为 **0.8.18**；构建号为 110。', 'build says 110'],
+    ['apps/mobile/README.md', 'The current stable app is **v0.8.17** (build 111).', 'version says 0.8.17'],
+    ['apps/mobile/README.zh-CN.md', '当前正式 App 为 **0.8.17**；构建号为 111。', 'version says 0.8.17'],
+    ['apps/mobile/README.md', 'The current stable app is **0.8.18.1** (build 111).', 'version says 0.8.18.1'],
+    ['apps/mobile/README.md', 'The current stable app is **0.8.18+2** (build 111).', 'version says 0.8.18+2'],
+    ['apps/mobile/README.md', 'The verified stable release is [Android 0.8.18](url), build 110.', 'build says 110'],
+    ['apps/mobile/README.zh-CN.md', '已核验的正式版本为 [Android 0.8.18](url)，构建 110。', 'build says 110'],
+  ])('checks the published Android claim in %s', async (file, claim, message) => {
+    const result = await checkLinks({ [file]: claim })
+    expect(result.status).toBe(1)
+    expect(result.output).toContain(`${file}:1: Android ${message}`)
+  })
+})
 
 describe('release version and documentation gate', () => {
   it('accepts a complete finalized release without banning unrelated candidate or Caddy text', async () => {

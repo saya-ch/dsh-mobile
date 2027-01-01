@@ -66,7 +66,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
 | `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy 2.11.7 with DNS plugin v0.4.3, if managed mode) |
-| `iroh` | The full Android app or Windows client; clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
+| `iroh` | The full Android app or Windows client; clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.5 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
 
@@ -86,9 +86,9 @@ State the trade-off instead of choosing silently: a remote channel puts the desk
 
 ## The iroh relay choice
 
-The iroh channel can use relays other than the stock n0 ones: `default` (stock n0 relays), `official` (`https://relay.saya.work/`) or `custom` (your own `https://` origins). Chosen relays join the n0 pool and race it by measured latency; node discovery still uses n0.
+The iroh channel can use relays other than the stock n0 ones: `default` (stock n0 relays), `official` (`https://relay.saya.work/`) or `custom` (your own `https://` origins). On sidecar `0.1.0-alpha.3`+ in `mixed` mode, chosen relays race n0 by measured latency and node discovery uses n0. On the published `0.1.0-alpha.5` pin, `official` mode additionally enables `--relay-fallback-n0` (migrating connections stuck on the HK relay to n0 with `dsh-mobile-iroh/1-drain`), and `custom` mode supports strict policies (`custom-only` / `relay-only`).
 
-The choice lives in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`). **Read it from disk; change it through the management API** (hand-editing changes nothing because the plugin holds it in memory):
+The choice lives in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...],"policy":"<mixed|custom-only|relay-only>"}`; `policy` is optional and valid only in `custom` mode, defaulting to `mixed` when omitted). A corrupt or invalid `relay.json` fails closed (`invalid: true` in `providers.iroh.configuration`) instead of launching with fallback settings, until repaired through the panel or API. **Read it from disk; change it through the management API** (hand-editing changes nothing because the plugin holds it in memory):
 
 ```bash
 # switch the iroh channel to the DSH Mobile relay (mode: official)
@@ -98,7 +98,7 @@ curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/iroh/relay" \
   -d '{"mode":"official"}'
 ```
 
-Non-default relays require sidecar `0.1.0-alpha.3` or newer (older sidecars refuse with `409 iroh_relay_sidecar_required`). An unreachable configured relay is a degradation hint (`iroh_relay_unreachable`), not a channel failure, and clears on `relay-recovered` or reconnect. When `providers.iroh.component.updateAvailable` is `true`, let the user click **Update official component** in the panel — never install or update components without their explicit request.
+Non-default relays require sidecar `0.1.0-alpha.3` or newer (`minSidecarVersion: 0.1.0-alpha.3`; older sidecars refuse with `409 iroh_relay_sidecar_required`). Strict policies (`custom-only` / `relay-only`), `relay-probes`, `phone-sim network-change`, and `1-drain` require the published `0.1.0-alpha.5` sidecar or newer. Older installed `< 0.1.0-alpha.5` copies surface **Update official component** and cannot run strict policies until updated. Check `providers.iroh.configuration.policySupported` for support and `providers.iroh.relayProbes` for optional relay diagnostics. Changing policy on, or removing an existing relay URL from, a saved or target strict configuration requires `confirmRePair: true` (otherwise `409 iroh_relay_repair_required`). An unreachable configured relay is a degradation hint (`iroh_relay_unreachable`) in `mixed` mode, not a channel failure, and clears on `relay-recovered` or reconnect (strict policies have no n0 fallback). When `providers.iroh.component.updateAvailable` is `true`, let the user click **Update official component** in the panel — never install or update components without their explicit request.
 
 Full relay modes, accepted URL rules, recovery events and pairing effects: [channels.md](references/channels.md#iroh).
 
@@ -145,7 +145,7 @@ Read files under `<state>` (all are JSON unless noted):
 - Current channel: `remote/provider.json` → `provider`.
 - Per-channel switch: `remote/<channel>/control.json` → `enabled` (Tailscale uses `remote/control.json`).
 - LAN: `setup.json` (interface name, port, TLS paths) and `control.json`.
-- iroh relay: `remote/iroh/relay.json` → `mode` (`default`, `official`, `custom`) and `urls`. The file exists only after a relay write; while it is absent the plugin's configured default applies.
+- iroh relay: `remote/iroh/relay.json` → `mode` (`default`, `official`, `custom`), `urls`, and optional `policy` (`mixed`, `custom-only`, `relay-only`; valid only in `custom` mode). The file exists only after a relay write; while it is absent the plugin's configured default applies.
 - Devices: `devices.json` (LAN) and `remote/devices.json` (remote). Both are `{"version":2,"devices":[...]}` with `id`, `label`, `tokenDigest`, `createdAt`, `expiresAt`, `lastSeenAt`, `nativeInstanceId?`. **No device token, origin, endpoint id or certificate is stored there.**
 - Components: `components/<name>/<version>/`.
 - Log: `logs/dsh-mobile.log`, one JSON object per line: `{"timestamp","level","logger":"dsh-mobile","message"}`.
@@ -197,7 +197,7 @@ The phone is not the only front end, and their versions are independent of the p
 |---|---|---|
 | Android app | minimum **0.2.2** | The gateway publishes it through `GET /mobile-access/metadata` and the diagnostic `versions` check only prints it — the computer cannot observe the installed App version, so the user has to report that |
 | Android app, iroh | **0.7.0+**, full app (**0.8.15+** for `relay` descriptors) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
-| Windows desktop client | own `windows-v*` track, currently 0.1.10 | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (including `--relay-url` with sidecar `0.1.0-alpha.3`, without `PeerPath` reporting or relay outage probing) |
+| Windows desktop client | own `windows-v*` track, currently 0.1.12 | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (pinned sidecar `0.1.0-alpha.5`, including `--relay-url` from `0.1.0-alpha.3`+ and `phone-sim` stdin `network-change`, without `PeerPath` reporting or relay outage probing) |
 | iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
 | iOS preview app | source preview, no public release track | Native APNs notifications configured via `/api/mobile-access/push/apns` |
 | HarmonyOS preview client | unreleased source preview, no release track | No iroh support |

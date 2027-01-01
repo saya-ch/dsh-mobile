@@ -165,6 +165,19 @@ public class ConnectionDiagnosisTests
     }
 
     [Fact]
+    public void StrictRelayPolicyGetsDedicatedUpgradeHint()
+    {
+        var device = new SavedDevice { RelayUrls = ["https://relay.example.com/"], RelayPolicy = "relay-only" };
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            IrohCarrier.PhoneSimArguments(device, null, "identity", "0.1.0-alpha.3"));
+        var failure = ConnectionDiagnosis.Diagnose(error, null, Iroh());
+        Assert.Equal(ConnectionFailureKind.IrohRelayUnsupported, failure.Kind);
+        Assert.False(failure.Repair);
+        Assert.Contains("--relay-policy", failure.Hint);
+        Assert.Contains(IrohCarrier.RelayPolicyCapableVersion, failure.Hint);
+    }
+
+    [Fact]
     public void RelayUnsupportedSidecarGetsDedicatedDiagnosis()
     {
         var failure = ConnectionDiagnosis.Diagnose(

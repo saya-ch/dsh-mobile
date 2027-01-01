@@ -96,7 +96,7 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     return Result.retry()
                 }
                 if (!allowSave()) return Result.success()
-                val saved = store.save(payload, source = source)
+                val saved = store.save(payload, source = source, replay = true)
                 if (saved) {
                     TaskProgressWidgetUpdater.refreshAll(context)
                     TaskProgressLiveUpdate.update(context)

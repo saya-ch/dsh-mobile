@@ -13,6 +13,8 @@ import {
   normalizeIrohRelayUrl,
   OFFICIAL_IROH_RELAY_URL,
   parseIrohRelaySettings,
+  irohRelayChangeRequiresRePair,
+  sameIrohRelaySettings,
 } from '../src/iroh-relay-config.js'
 
 const base = {
@@ -31,7 +33,7 @@ describe('iroh relay configuration', () => {
       .toEqual({ mode: 'custom', urls: ['https://relay.example.com/', 'https://b.example.com/'] })
     expect(irohRelayConfiguration({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] }, '0.1.0-alpha.3')).toEqual({
       mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL], officialUrl: OFFICIAL_IROH_RELAY_URL, maxUrls: 8,
-      sidecarVersion: '0.1.0-alpha.3', minSidecarVersion: '0.1.0-alpha.3', relaySupported: true,
+      sidecarVersion: '0.1.0-alpha.3', minSidecarVersion: '0.1.0-alpha.3', relaySupported: true, policySupported: false,
     })
   })
 
@@ -135,6 +137,35 @@ describe('iroh relay configuration', () => {
     expect(() => parseGatewayConfig({ ...base, irohRelay: { mode: 'custom', urls: ['http://relay.example.com/'] } })).toThrow('iroh_relay_invalid')
   })
 
+  it('treats absent mixed policy and reordered relay sets as the same configuration', () => {
+    const a = { mode: 'custom' as const, urls: ['https://a.example.com/', 'https://b.example.com/'] }
+    expect(sameIrohRelaySettings(a, { ...a, policy: 'mixed', urls: [...a.urls].reverse() })).toBe(true)
+    expect(sameIrohRelaySettings(a, { ...a, policy: 'relay-only' })).toBe(false)
+  })
+
+  it('requires explicit re-pair confirmation for strict policy changes and removal of old relays', () => {
+    const a = { mode: 'custom' as const, policy: 'relay-only' as const, urls: ['https://a.example.com/'] }
+    expect(irohRelayChangeRequiresRePair(a, { ...a, urls: [...a.urls, 'https://b.example.com/'] })).toBe(false)
+    expect(irohRelayChangeRequiresRePair(a, { ...a, urls: ['https://b.example.com/'] })).toBe(true)
+    expect(irohRelayChangeRequiresRePair(a, { ...a, policy: 'custom-only' })).toBe(true)
+    expect(irohRelayChangeRequiresRePair(a, { mode: 'default', urls: [] })).toBe(true)
+    expect(irohRelayChangeRequiresRePair({ mode: 'default', urls: [] }, a)).toBe(true)
+  })
+
+  it('keeps explicit private policies separate from public and legacy relay settings', () => {
+    const urls = ['https://relay.example.com/']
+    for (const policy of ['custom-only', 'relay-only'] as const) {
+      const settings = parseIrohRelaySettings({ mode: 'custom', urls, policy })
+      expect(irohRelayConfiguration(settings, '0.1.0-alpha.5')).toMatchObject({ policy, policySupported: true })
+      expect(irohRelayConfiguration(settings, '0.1.0-alpha.4').policySupported).toBe(false)
+      expect(() => parseIrohRelaySettings({ mode: 'official', policy })).toThrow('iroh_relay_invalid')
+      expect(() => parseIrohRelaySettings({ mode: 'custom', urls: [OFFICIAL_IROH_RELAY_URL], policy })).toThrow('iroh_relay_invalid')
+      for (const host of ['relay.saya.work..', 'use1-1.relay.n0.iroh.link..', 'relay.iroh.network.', 'staging.n0.computer.']) {
+        expect(() => parseIrohRelaySettings({ mode: 'custom', urls: [`https://${host}/`], policy })).toThrow('iroh_relay_invalid')
+      }
+    }
+  })
+
   it('persists relay settings in a versioned private file', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-iroh-relay-'))
     try {
@@ -149,7 +180,8 @@ describe('iroh relay configuration', () => {
       await writeFile(file, '{"version":1,"mode":"custom","urls":["http://bad/"]}')
       const warnings: string[] = []
       const corrupt = new JsonIrohRelayStore(file, { mode: 'official' }, message => { warnings.push(message) })
-      expect(await corrupt.load()).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
+      await expect(corrupt.load()).rejects.toThrow('iroh_relay_invalid')
+      expect(() => corrupt.get()).toThrow('iroh_relay_invalid')
       expect(warnings).toHaveLength(1)
     } finally {
       await rm(root, { recursive: true, force: true })

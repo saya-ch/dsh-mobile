@@ -17,6 +17,9 @@ internal sealed class IrohCarrier : IDisposable
 {
     private readonly string _exePath;
     private Process? _process;
+    private bool _disposed;
+    private string? _sidecarVersion;
+    private readonly object _stdinLock = new();
     private readonly TaskCompletionSource<string> _ready =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly StringBuilder _diagnostics = new();
@@ -53,6 +56,41 @@ internal sealed class IrohCarrier : IDisposable
     /// builds reject the flag, so a relay selection waits for a newer component.
     /// </summary>
     internal const string RelayCapableVersion = "0.1.0-alpha.3";
+    internal const string RelayPolicyCapableVersion = "0.1.0-alpha.5";
+    internal const string NetworkChangeLine = "{\"version\":1,\"type\":\"network-change\"}\n";
+
+    /// <summary>Whether the given sidecar build understands stdin network-change hints.</summary>
+    internal static bool SidecarSupportsNetworkChange(string? version) =>
+        !string.IsNullOrEmpty(version) && VersionAtLeast(version, RelayPolicyCapableVersion);
+
+    internal static void WriteNetworkChange(TextWriter stdin)
+    {
+        stdin.Write(NetworkChangeLine);
+        stdin.Flush();
+    }
+
+    /// <summary>
+    /// Send a best-effort stdin network-change hint to phone-sim. Returns false
+    /// cleanly on older sidecars (prior to 0.1.0-alpha.5) or an exited process.
+    /// </summary>
+    internal bool TryNotifyNetworkChange()
+    {
+        lock (_stdinLock)
+        {
+            var process = _process;
+            if (_disposed || process is null || !SidecarSupportsNetworkChange(_sidecarVersion)) return false;
+            try
+            {
+                if (process.HasExited) return false;
+                WriteNetworkChange(process.StandardInput);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>True when the pinned sidecar can be told about a relay origin.</summary>
     internal static bool SidecarSupportsRelay =>
@@ -165,8 +203,7 @@ internal sealed class IrohCarrier : IDisposable
     /// <summary>
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
-    /// device without any pairing window. Both paths use n0 discovery and either the
-    /// saved relay URLs or the stock n0 relay map.
+    /// device without any pairing window. Both paths enforce the paired relay policy.
     /// </summary>
     internal async Task StartAsync(SavedDevice device, string? pairingCode, string dataDir, CancellationToken ct)
     {
@@ -175,14 +212,53 @@ internal sealed class IrohCarrier : IDisposable
         if (!SidecarProvisioner.Verify(_exePath))
             throw new InvalidOperationException("iroh sidecar failed SHA-256 pin verification; refusing to launch");
         var psi = BuildStartInfo(_exePath);
-        // A sidecar older than 0.1.0-alpha.3 predates --relay-url: passing the flag to it would
-        // fail with an unknown-argument error instead of a usable diagnosis.
-        if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)
+        _sidecarVersion = SidecarProvisioner.Version;
+        foreach (var arg in PhoneSimArguments(device, pairingCode, dataDir, _sidecarVersion))
+            psi.ArgumentList.Add(arg);
+
+        var process = Process.Start(psi) ?? throw new InvalidOperationException("failed to start iroh sidecar");
+        var alreadyDisposed = false;
+        lock (_stdinLock)
         {
-            throw new InvalidOperationException(
-                "iroh relay selection needs a newer sidecar than " + SidecarProvisioner.Version +
-                "; update the iroh component before using a relay");
+            if (_disposed)
+                alreadyDisposed = true;
+            else
+                _process = process;
         }
+        if (alreadyDisposed)
+        {
+            KillAndDisposeProcess(process);
+            throw new ObjectDisposedException(nameof(IrohCarrier));
+        }
+        process.EnableRaisingEvents = true;
+        process.Exited += (_, _) =>
+        {
+            var reason = $"iroh sidecar exited (code {process.ExitCode})";
+            _ready.TrySetException(new IOException(reason));
+            Failed?.Invoke(reason);
+        };
+        _ = Task.Run(() => PumpStdout(process), CancellationToken.None);
+        _ = Task.Run(() => PumpStderr(process), CancellationToken.None);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        var expired = Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token);
+        var finished = await Task.WhenAny(_ready.Task, expired).ConfigureAwait(false);
+        if (finished != _ready.Task)
+            throw new TimeoutException("iroh connection did not become ready within 45s");
+        ProxyOrigin = await _ready.Task.ConfigureAwait(false);
+    }
+
+    internal static List<string> PhoneSimArguments(
+        SavedDevice device, string? pairingCode, string dataDir, string sidecarVersion)
+    {
+        PairingDescriptor.ValidateRelayPolicy(device.RelayPolicy, device.RelayUrls);
+        if (device.RelayPolicy is not null && !VersionAtLeast(sidecarVersion, RelayPolicyCapableVersion))
+            throw new InvalidOperationException(
+                $"iroh relay selection needs a newer sidecar for --relay-policy ({RelayPolicyCapableVersion} or later)");
+        if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelayVersion(sidecarVersion))
+            throw new InvalidOperationException(
+                $"iroh relay selection needs a newer sidecar than {sidecarVersion}; update the iroh component before using a relay");
         var args = new List<string>
         {
             "phone-sim",
@@ -201,27 +277,12 @@ internal sealed class IrohCarrier : IDisposable
             args.Add("--relay-url");
             args.Add(relay);
         }
-        foreach (var arg in args) psi.ArgumentList.Add(arg);
-
-        var process = Process.Start(psi) ?? throw new InvalidOperationException("failed to start iroh sidecar");
-        _process = process;
-        process.EnableRaisingEvents = true;
-        process.Exited += (_, _) =>
+        if (device.RelayPolicy is not null)
         {
-            var reason = $"iroh sidecar exited (code {process.ExitCode})";
-            _ready.TrySetException(new IOException(reason));
-            Failed?.Invoke(reason);
-        };
-        _ = Task.Run(() => PumpStdout(process), CancellationToken.None);
-        _ = Task.Run(() => PumpStderr(process), CancellationToken.None);
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
-        var expired = Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token);
-        var finished = await Task.WhenAny(_ready.Task, expired).ConfigureAwait(false);
-        if (finished != _ready.Task)
-            throw new TimeoutException("iroh connection did not become ready within 45s");
-        ProxyOrigin = await _ready.Task.ConfigureAwait(false);
+            args.Add("--relay-policy");
+            args.Add(device.RelayPolicy);
+        }
+        return args;
     }
 
     private async Task PumpStdout(Process process)
@@ -262,9 +323,19 @@ internal sealed class IrohCarrier : IDisposable
 
     public void Dispose()
     {
-        var process = _process;
-        _process = null;
+        Process? process;
+        lock (_stdinLock)
+        {
+            _disposed = true;
+            process = _process;
+            _process = null;
+        }
         if (process is null) return;
+        KillAndDisposeProcess(process);
+    }
+
+    private static void KillAndDisposeProcess(Process process)
+    {
         try
         {
             if (!process.HasExited)

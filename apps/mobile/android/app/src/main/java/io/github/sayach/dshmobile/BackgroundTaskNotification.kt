@@ -7,10 +7,8 @@ import java.security.MessageDigest
  * Decisions for the background completion notification (issue #400): which text the record shows,
  * which notification key it uses, and whether the OS can show a record at all.
  *
- * The service is the only delivery decision-maker — it posts for every announced event and the key
- * collapses a repeated Session and turn into one record — so nothing here decides to hand delivery
- * back to the live page. The page yields instead, and only while the App reports `enabled`,
- * `connected` and `canPost`.
+ * Progress and announcements share a per-device, per-turn delivery record. The page yields
+ * while the App reports `enabled`, `connected` and `canPost`.
  *
  * The Android pieces (`NotificationManager`, the service) stay in
  * [BackgroundNotificationService] and [TaskNotificationPublisher]; everything here is pure Kotlin so
@@ -60,16 +58,47 @@ internal object BackgroundTaskNotification {
      * characters and bounds the length, so a noisy or hostile payload cannot widen the record; a
      * blank result is treated as absent and falls back.
      */
-    fun title(eventTitle: String?, fallback: String): String = bounded(
-        eventTitle,
-        NativeBridgePolicy.TASK_NOTIFICATION_TITLE_CHARS,
-    ).ifEmpty { fallback }
+    fun title(eventTitle: String?, fallback: String, genericOnly: Boolean = false): String =
+        if (genericOnly) fallback
+        else bounded(eventTitle, NativeBridgePolicy.TASK_NOTIFICATION_TITLE_CHARS).ifEmpty { fallback }
 
     /** Lock-screen body: the plugin's bounded first line of the turn, otherwise the fallback. */
-    fun body(eventBody: String?, fallback: String): String = bounded(
-        eventBody,
-        NativeBridgePolicy.TASK_NOTIFICATION_BODY_CHARS,
-    ).ifEmpty { fallback }
+    fun body(eventBody: String?, fallback: String, genericOnly: Boolean = false): String =
+        if (genericOnly) fallback
+        else bounded(eventBody, NativeBridgePolicy.TASK_NOTIFICATION_BODY_CHARS).ifEmpty { fallback }
+
+    /** Progress completion body: generic localized text when privacy mode is on, otherwise task title. */
+    fun progressBody(taskTitle: String, fallback: String, genericOnly: Boolean): String =
+        if (genericOnly) fallback else taskTitle
+
+    /** Text for a bridge-originated task notification, redacted when generic reminder text is enabled. */
+    fun bridgeNotificationText(
+        tag: String,
+        title: String,
+        body: String,
+        genericDoneTitle: String,
+        genericDoneBody: String,
+        genericPromptTitle: String,
+        genericPromptBody: String,
+        genericOnly: Boolean,
+    ): Pair<String, String> {
+        if (!genericOnly) return title to body
+        return if (tag == "dsh-task-done" || tag.startsWith(TAG_PREFIX)) {
+            genericDoneTitle to genericDoneBody
+        } else {
+            genericPromptTitle to genericPromptBody
+        }
+    }
+
+    /** A stream replay can include settled tasks from before the first observation. */
+    fun isHistoricalReplay(task: WidgetTask, previous: WidgetProgress?): Boolean {
+        if (task.state != WidgetTaskState.DONE || task.parentSessionId != null) return false
+        if (previous == null) return true
+        if (task.updatedAt >= previous.generatedAt) return false
+        return previous.tasks.none {
+            it.sessionId == task.sessionId && it.turn == task.turn && it.startedAt == task.startedAt
+        }
+    }
 
     private fun bounded(value: String?, maxChars: Int): String =
         if (value == null) "" else NativeBridgePolicy.sanitizeNotificationField(value, maxChars)
@@ -96,6 +125,111 @@ internal object BackgroundTaskNotification {
         if (cached.turn != turn) return true
         return cached.state != WidgetTaskState.FAILED && cached.state != WidgetTaskState.CANCELLED &&
             cached.state != WidgetTaskState.IDLE
+    }
+
+    /** Keep bounded, device-scoped replay identities even when a task leaves one snapshot. */
+    fun retainReplayHistory(previous: Set<String>, incoming: List<String>, max: Int = 256): Set<String> {
+        val retained = LinkedHashSet(previous)
+        incoming.forEach { retained.remove(it); retained.add(it) }
+        return retained.toList().takeLast(max.coerceAtLeast(0)).toCollection(LinkedHashSet())
+    }
+
+    /** Only a successful post can settle an attempt. Repeated snapshots and late announcements
+     * share the same comparison, even after the user has dismissed the OS record. */
+    fun alreadyDelivered(task: WidgetTask, state: String?, attempt: Long, retry: Long): Boolean {
+        if (retry == task.startedAt && (attempt < 0L || task.startedAt > attempt)) return false
+        if (attempt >= 0L && task.startedAt > attempt && task.startedAt != task.updatedAt) return false
+        if (state == completionToken(task)) return true
+        return attempt < 0L && (state == task.state.name || (state == null && task.state == WidgetTaskState.DONE))
+    }
+
+    fun completionToken(task: WidgetTask): String =
+        if (task.startedAt == task.updatedAt) task.state.name else "${task.state.name}:${task.startedAt}"
+
+    sealed class BackgroundCompletionRecordDecision {
+        object Skip : BackgroundCompletionRecordDecision()
+        data class Write(
+            val token: String,
+            val attempt: Long,
+            val updatedAt: Long?,
+            val clearRetry: Boolean,
+        ) : BackgroundCompletionRecordDecision()
+    }
+
+    /**
+     * Decides whether a `DONE` event delivered by the background SSE stream should persist a
+     * completion dedupe record, without shadowing settled `FAILED`/`CANCELLED` outcomes, older
+     * legacy single-markers, or a newer retry attempt marker.
+     */
+    fun decideBackgroundCompletionRecord(
+        deviceKey: String?,
+        cached: WidgetTask?,
+        recorded: Boolean,
+        previousState: String?,
+        observedAttempt: Long,
+        existingUpdatedAt: Long,
+        existingRetry: Long,
+        legacyBaseMatch: Boolean = false,
+        legacyState: String? = null,
+        legacyAttempt: Long = -1L,
+    ): BackgroundCompletionRecordDecision {
+        if (deviceKey.isNullOrEmpty()) return BackgroundCompletionRecordDecision.Skip
+        if (cached == null) {
+            // A notification carries no attempt timestamp. Only a previously observed
+            // running retry can identify a newer attempt after cache eviction.
+            val previousAttempt = if (recorded) observedAttempt else legacyAttempt
+            if (existingRetry >= 0L && existingRetry > previousAttempt) {
+                return BackgroundCompletionRecordDecision.Write(
+                    token = "${WidgetTaskState.DONE.name}:$existingRetry",
+                    attempt = existingRetry,
+                    updatedAt = null,
+                    clearRetry = true,
+                )
+            }
+            if (recorded || legacyBaseMatch) return BackgroundCompletionRecordDecision.Skip
+            return BackgroundCompletionRecordDecision.Write(
+                token = WidgetTaskState.DONE.name,
+                attempt = -1L,
+                updatedAt = null,
+                clearRetry = false,
+            )
+        }
+        if (cached.state == WidgetTaskState.FAILED || cached.state == WidgetTaskState.CANCELLED) {
+            return BackgroundCompletionRecordDecision.Skip
+        }
+        if (recorded) {
+            if (alreadyDelivered(cached, previousState, observedAttempt, existingRetry)) {
+                return BackgroundCompletionRecordDecision.Skip
+            }
+            if (observedAttempt >= 0L && cached.startedAt < observedAttempt) {
+                return BackgroundCompletionRecordDecision.Skip
+            }
+            if (cached.startedAt == observedAttempt && cached.updatedAt < existingUpdatedAt) {
+                return BackgroundCompletionRecordDecision.Skip
+            }
+            val sameOrOlderOutcome = observedAttempt < 0L || cached.startedAt <= observedAttempt
+            if (sameOrOlderOutcome &&
+                (previousState?.startsWith("FAILED") == true || previousState?.startsWith("CANCELLED") == true)
+            ) {
+                return BackgroundCompletionRecordDecision.Skip
+            }
+        } else if (legacyBaseMatch) {
+            val legacyBlocksOutcome = legacyAttempt < 0L || cached.startedAt <= legacyAttempt
+            if (legacyBlocksOutcome && (legacyState == null || legacyState.startsWith("DONE")) &&
+                existingRetry != cached.startedAt
+            ) return BackgroundCompletionRecordDecision.Skip
+            if (legacyBlocksOutcome &&
+                (legacyState?.startsWith("FAILED") == true || legacyState?.startsWith("CANCELLED") == true)
+            ) {
+                return BackgroundCompletionRecordDecision.Skip
+            }
+        }
+        return BackgroundCompletionRecordDecision.Write(
+            token = completionToken(cached.copy(state = WidgetTaskState.DONE)),
+            attempt = cached.startedAt,
+            updatedAt = cached.updatedAt,
+            clearRetry = existingRetry == cached.startedAt,
+        )
     }
 
     /**
