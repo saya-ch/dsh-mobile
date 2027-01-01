@@ -198,7 +198,7 @@ Browser emulation does not replace real WebView, keyboard, safe-area, momentum-s
 - Panel location and available width (main / sidebar / overlay):
 - Reproduction steps, expected and actual behavior:
 - Screenshot and identifiable control (redact credentials and private content):
-- Comparison with other optional frontend modules omitted, if tested:
+- Comparison with other optional frontend modules disabled, if tested:
 
 ## Acceptance goals
 - [ ] Essential actions are visible and usable; long content is not clipped
