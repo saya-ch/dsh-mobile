@@ -4,7 +4,9 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Android
+## Android 0.8.19 - 2027-01-01
+
+### Android App (`android-v*` track)
 
 - Serialize completion delivery and its receipt on the main thread. Recover completion reminders from a reconnect snapshot when a previous attempt was observed, and retain bounded history across ordinary background-reminder disable. Legacy `task-notify` events without attempt timestamps still cannot distinguish an unseen retry from a duplicate after cache eviction; real HyperOS/watch verification remains pending.
 - Wake the latest deferred network probe when ordinary work releases the shared executor instead of leaving the last network event stalled.

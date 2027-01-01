@@ -79,8 +79,8 @@ android {
         applicationId = "io.github.sayach.dshmobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 111
-        versionName = "0.8.18"
+        versionCode = 112
+        versionName = "0.8.19"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
         // The UUID of the R8 mapping this build produces. The SDK sends it with

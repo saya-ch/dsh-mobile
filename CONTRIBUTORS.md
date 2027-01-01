@@ -4,6 +4,12 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## Android 0.8.19 贡献 / Contributions in Android 0.8.19
+
+感谢 [@pufpaf415-coder](https://github.com/pufpaf415-coder) 在 [#629](https://github.com/saya-ch/dsh-mobile/issues/629) 报告后台任务提醒重复通知并提出通用任务提醒文本隐私选项。
+
+Thanks to [@pufpaf415-coder](https://github.com/pufpaf415-coder) for reporting duplicate background task completion reminders and suggesting the generic task reminder privacy option in [#629](https://github.com/saya-ch/dsh-mobile/issues/629).
+
 ## 0.9.25 贡献 / Contributions in 0.9.25
 
 感谢 [@leopold7](https://github.com/leopold7) 在 [#637](https://github.com/saya-ch/dsh-mobile/issues/637) 提议桌面端「设置 → 移动访问」入口与侧栏快捷方式隐藏开关。
