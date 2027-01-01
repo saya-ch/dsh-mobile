@@ -4,29 +4,28 @@
 
 ## Unreleased
 
-- **连接诊断**：处理 HTTP CONNECT 代理交接隧道后的套接字错误，中继探测失败时报告错误并释放连接。
-- **Windows 更新**：启动时静默检查更新，手动检查优先。同时提供安装包和校验文件时才显示应用内更新按钮。下载中断或校验失败时清理本次下载的文件。
+### Windows
 
-- **桌面设置**：在设置页打开「移动访问」，可选择是否在侧栏底部显示快捷入口。入口默认显示，宿主缺少设置分区时也会保留。偏好按桌面来源在本地保存。感谢 [@leopold7](https://github.com/leopold7) 提出 [#637](https://github.com/saya-ch/dsh-mobile/issues/637)。
-
-### iroh 严格中继策略与连接连续性（`dsh-mobile-iroh@0.1.0-alpha.5` 已发布并固定）
-
-- **已发布伴随组件固定版本**：`dsh-mobile-iroh@0.1.0-alpha.5` 已发布并在四个平台（`win32-x64`、`linux-x64`、`darwin-x64`、`darwin-arm64`）固定，包含此前未单独发布的 `0.1.0-alpha.4` 中间改动（`--relay-fallback-n0`、原地 `network-change`）。本机已安装的旧组件（`< 0.1.0-alpha.5`）会在面板显示 **更新官方组件**。
-- **严格中继策略与迁移**：新增 `custom-only` 与 `relay-only` 策略（`StrictRoutes`、`--relay-policy`，以及不可降级至旧版的 ALPN `dsh-mobile-iroh/1/custom-only`、`dsh-mobile-iroh/1/relay-only`）、官方 n0 迁移时的 `ALPN_DRAIN`（`dsh-mobile-iroh/1-drain`）排水（新流切换，旧流自然结束）、需显式开启的 `--relay-probes` 诊断事件（`relay-probes` / `providers.iroh.relayProbes`）、多中继故障转移与隔离退避，以及损坏 `relay.json` 的 fail-closed 面板修复流程（`invalid: true`）。涉及严格策略的破坏性切换或移除旧节点需显式确认 `confirmRePair: true`（否则返回 `409 iroh_relay_repair_required`）。
-- **连接连续性与保活加固**：
-  - **Host（`iroh-host`）**：`host` 与 `phone-sim` stdin 原地处理 `network-change`，唤醒时重置 DNS 并触发重新探测，监听系统网卡变更，并修复唤醒重试行为。
-  - **网关**：为压缩和未压缩的 WebSocket 客户端与上游套接字启用 TCP keep-alive（`setKeepAlive(true, 20_000)`）。压缩 WebSocket 桥接会定期探测客户端并关闭失去响应的连接。
-  - **Android**：新增有界原地 QUIC 自愈、响应 `home_relay_status` 变化、清理失效传输载体、处理 `onLinkPropertiesChanged`，并修复 `LatestProbeScheduler` 取消与合并逻辑。
-  - **Windows**：在 `BackgroundEventWatcher` 中新增 45 秒 `HeartbeatReadTimeout`，启用 TCP keep-alive，支持 `phone-sim` stdin `network-change`，采用非破坏性重连，并响应 `NetworkAvailabilityChanged` 与直接唤醒探测。
-- **向后兼容**：`--relay-probes` 与 `--relay-recovery` 保持 opt-in；`mixed` / `default` 配对描述符继续省略 `relayPolicy`；保留 `X-DSH-Mobile-Iroh-Relay: 1` 兼容行为并支持 `X-DSH-Mobile-Iroh-Relay-Policy: 1`（同时兼容 `X-DSH-Mobile-Iroh-Relay: 2`）。
-- **GA 前待完成**：真机 Wi-Fi↔5G 切换实测、企业 VPN 抓包验证以及公网香港中继回退实测仍待完成。
+- 启动时静默检查更新，手动检查优先。同时提供安装包和校验文件时才显示应用内更新按钮。下载中断或校验失败时清理本次下载的文件。
+- 在 `BackgroundEventWatcher` 中新增 45 秒 `HeartbeatReadTimeout`，启用 TCP keep-alive，支持 `phone-sim` stdin `network-change`，采用非破坏性重连，并响应 `NetworkAvailabilityChanged`、有界恢复预算与直接唤醒探测。
 
 ### Android
 
 - 在主线程串行发布完成提醒并记录交付凭证；已有前次尝试快照时，重连仅收到完成快照也能补报。普通关闭后台提醒会保留有界历史。旧 `task-notify` 不含尝试时间，缓存被清后无法区分从未观察到的新重试与重复事件；HyperOS 和手表实测仍待完成。
 - 普通任务释放共用执行器时唤醒最新的网络探测，避免最后一次网络变更一直停留在待执行槽中。
-
 - 后台任务提醒启用时改为单点发送完成通知：`TaskProgressLiveUpdate` 将 `DONE` 交给后台提醒发布器（保留 `FAILED`/`CANCELLED`），并应用 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`、记录后台完成状态以免后续轮询或关闭提醒时重复发送。Android 设置新增 **通用任务提醒文本** 隐私选项（[#629](https://github.com/saya-ch/dsh-mobile/issues/629)，由 `@pufpaf415-coder` 报告）。
+- 新增有界原地 QUIC 自愈、响应 `home_relay_status` 变化、清理失效传输载体、处理 `onLinkPropertiesChanged`，并修复 `LatestProbeScheduler` 取消与合并逻辑。
+
+## 0.9.25 - 2027-01-01
+
+### 移动访问插件
+
+- **已发布伴随组件固定版本**：`dsh-mobile-iroh@0.1.0-alpha.5` 已发布并在四个平台（`win32-x64`、`linux-x64`、`darwin-x64`、`darwin-arm64`）固定，包含此前未单独发布的 `0.1.0-alpha.4` 中间改动（`--relay-fallback-n0`、原地 `network-change`）。本机已安装的旧组件（`< 0.1.0-alpha.5`）会在面板显示 **更新官方组件**。
+- **严格中继策略与迁移**：新增 `custom-only` 与 `relay-only` 策略（`StrictRoutes`、`--relay-policy`，以及不可降级至旧版的 ALPN `dsh-mobile-iroh/1/custom-only`、`dsh-mobile-iroh/1/relay-only`）、官方 n0 迁移时的 `ALPN_DRAIN`（`dsh-mobile-iroh/1-drain`）排水（新流切换，旧流自然结束）、需显式开启的 `--relay-probes` 诊断事件（`relay-probes` / `providers.iroh.relayProbes`）、多中继故障转移与隔离退避，以及损坏 `relay.json` 的 fail-closed 面板修复流程（`invalid: true`）。涉及严格策略的破坏性切换或移除旧节点需显式确认 `confirmRePair: true`（否则返回 `409 iroh_relay_repair_required`）。
+- **连接连续性与诊断**：处理 HTTP CONNECT 代理交接隧道后的套接字错误；为压缩和未压缩的 WebSocket 客户端与上游套接字启用 TCP keep-alive（`setKeepAlive(true, 20_000)`），压缩 WebSocket 桥接会定期探测客户端并关闭失去响应的连接；`iroh-host` 支持原地 `network-change`、系统网卡变更监听与唤醒 DNS 重置。
+- **桌面设置**：在设置页打开「移动访问」，可选择是否在侧栏底部显示快捷入口。入口默认显示，宿主缺少设置分区时也会保留。偏好按桌面来源在本地保存。感谢 [@leopold7](https://github.com/leopold7) 提出 [#637](https://github.com/saya-ch/dsh-mobile/issues/637)。
+- **向后兼容**：`--relay-probes` 与 `--relay-recovery` 保持 opt-in；`mixed` / `default` 配对描述符继续省略 `relayPolicy`；保留 `X-DSH-Mobile-Iroh-Relay: 1` 兼容行为并支持 `X-DSH-Mobile-Iroh-Relay-Policy: 1`（同时兼容 `X-DSH-Mobile-Iroh-Relay: 2`）。
+- **GA 前待完成**：真机 Wi-Fi↔5G 切换实测、企业 VPN 抓包验证以及公网香港中继回退实测仍待完成。
 
 ## Windows 0.1.10 - 2026-12-30
 
