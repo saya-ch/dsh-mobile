@@ -162,17 +162,17 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.webkit:webkit:1.18.0")
     // Periodic widget refresh with no resident service; Android's floor is 15 minutes.
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+    implementation("com.google.zxing:core:3.6.0")
     // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`
     // is the aggregate artifact: it also pulls in `sentry-android-replay`,
     // which records the screen, and `sentry-android-ndk`, which would add native
     // libraries to the compatibility APK that is documented as shipping none.
     // Neither is acceptable here, so the core artifact is used directly.
-    implementation("io.sentry:sentry-android-core:8.67.0")
+    implementation("io.sentry:sentry-android-core:8.69.1")
     if (irohNativeEnabled) {
         val lockText = providers.fileContents(layout.projectDirectory.file("../../../../native/Cargo.lock")).asText.get()
         val shim = Regex("(?m)^name = \"rustls-platform-verifier-android\"\\r?\\nversion = \"([^\"]+)\"")
