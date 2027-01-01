@@ -346,7 +346,10 @@ internal class PairedDeviceStore private constructor(
             iroh = if (value.has("iroh")) {
                 val binding = value.optJSONObject("iroh") ?: return null
                 val keys = binding.keys().asSequence().toSet()
-                if (keys != setOf("endpointId", "localPort") && keys != setOf("endpointId", "localPort", "relay")) return null
+                if (keys - setOf("relay", "relayPolicy") != setOf("endpointId", "localPort")) return null
+                val relayPolicy = if ("relayPolicy" in keys) {
+                    IrohRelayPolicy.parse(binding.opt("relayPolicy")) ?: return null
+                } else null
                 val peer = binding.opt("endpointId") as? String ?: return null
                 val port = binding.opt("localPort") as? Int ?: return null
                 val relayUrls = if (keys.contains("relay")) {
@@ -354,7 +357,7 @@ internal class PairedDeviceStore private constructor(
                     val values = (0 until array.length()).map { array.opt(it) as? String ?: return null }
                     IrohDeviceBinding.normalizeRelayUrls(values) ?: return null
                 } else emptyList()
-                IrohDeviceBinding(peer, port, relayUrls).takeIf { it.isValid() } ?: return null
+                IrohDeviceBinding(peer, port, relayUrls, relayPolicy).takeIf { it.isValid() } ?: return null
             } else null,
         )
         return row.takeIf { isValid(it) }
@@ -377,6 +380,7 @@ internal class PairedDeviceStore private constructor(
         row.iroh?.let {
             val json = JSONObject().put("endpointId", it.endpointId).put("localPort", it.localPort)
             if (it.relayUrls.isNotEmpty()) json.put("relay", org.json.JSONArray(it.relayUrls))
+            if (it.relayPolicy != null) json.put("relayPolicy", it.relayPolicy.wireName)
             put("iroh", json)
         }
     }

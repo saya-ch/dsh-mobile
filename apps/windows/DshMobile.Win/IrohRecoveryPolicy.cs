@@ -12,10 +12,16 @@ internal static class IrohRecoveryPolicy
         [TimeSpan.FromMilliseconds(1500), TimeSpan.FromSeconds(3)];
 
     internal static readonly TimeSpan[] AutoReconnectDelays =
-        [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+    [
+        TimeSpan.FromSeconds(1),
+        TimeSpan.FromSeconds(3),
+        TimeSpan.FromSeconds(6),
+        TimeSpan.FromSeconds(12),
+        TimeSpan.FromSeconds(20),
+    ];
 
     internal static readonly TimeSpan NetworkResumeDebounce = TimeSpan.FromSeconds(2);
-    internal static readonly TimeSpan ResumeHealthProbeTimeout = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan ResumeHealthProbeTimeout = TimeSpan.FromSeconds(10);
 
     internal static bool IsRevokedCarrierDiagnostic(string diagnostics) =>
         !string.IsNullOrEmpty(diagnostics) &&

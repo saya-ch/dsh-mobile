@@ -118,6 +118,8 @@
     <string name="background_notifications_connecting_text">Open DSH to retry or manage reminders</string>
     <string name="background_notifications_done_title">Task finished</string>
     <string name="background_notifications_done_body">Your DSH task finished</string>
+    <string name="background_notifications_prompt_title">Task needs input</string>
+    <string name="background_notifications_prompt_body">Your DSH task needs a response</string>
     <string name="task_notifications_enabled">Task notifications enabled.</string>
     <string name="task_notifications_denied">Task notifications remain disabled. You can try again from DSH General settings.</string>
     <string name="paired_devices_title">Paired computers</string>
@@ -307,6 +309,12 @@
     <string name="widget_task_notice_done_title">Task finished</string>
     <string name="widget_task_notice_failed_title">Task failed</string>
     <string name="widget_task_notice_cancelled_title">Task cancelled</string>
+    <string name="widget_task_notice_failed_body">Your DSH task failed</string>
+    <string name="widget_task_notice_cancelled_body">Your DSH task was cancelled</string>
+    <string name="task_reminder_privacy_title">Generic task reminders</string>
+    <string name="task_reminder_privacy_on">On</string>
+    <string name="task_reminder_privacy_off">Off</string>
+    <string name="task_reminder_privacy_description">Show only generic text in task reminders, without session titles or reply excerpts. Keeps Task island and widgets working.</string>
     <string name="task_island_title">Task island</string>
     <string name="task_island_on">On</string>
     <string name="task_island_off">Off</string>

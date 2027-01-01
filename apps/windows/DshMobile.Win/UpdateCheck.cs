@@ -31,6 +31,7 @@ internal enum UpdateCheckStatus
     UpToDate,
     UpdateAvailable,
     InvalidPayload,
+    Incomplete,
 }
 
 /// <summary>Result of checking for a newer Windows client release.</summary>
@@ -65,7 +66,7 @@ internal static class UpdateCheck
         var trimmed = tag.Trim();
         if (!trimmed.StartsWith(TagPrefix, StringComparison.OrdinalIgnoreCase)) return null;
         var version = trimmed[TagPrefix.Length..].Trim();
-        return version.Length == 0 ? null : version;
+        return ParseVersion(version).Core.Length == 0 ? null : version;
     }
 
     /// <summary>Whether <paramref name="version"/> carries a SemVer prerelease suffix.</summary>
@@ -76,14 +77,20 @@ internal static class UpdateCheck
     {
         if (string.IsNullOrWhiteSpace(version)) return ([], []);
         var text = version.Trim().TrimStart('v', 'V');
+        if (!System.Text.RegularExpressions.Regex.IsMatch(text,
+            @"\A[0-9]+(?:\.[0-9]+){1,3}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?\z"))
+            return ([], []);
         var plus = text.IndexOf('+');
         if (plus >= 0) text = text[..plus];
         var dash = text.IndexOf('-');
         var coreText = dash >= 0 ? text[..dash] : text;
         var preText = dash >= 0 ? text[(dash + 1)..] : string.Empty;
-        var core = coreText.Split('.', StringSplitOptions.RemoveEmptyEntries)
-            .Select(part => int.TryParse(part, out var value) && value >= 0 ? value : 0)
-            .ToArray();
+        var parts = coreText.Split('.');
+        var core = new int[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i], out core[i])) return ([], []);
+        }
         var prerelease = preText.Length == 0
             ? []
             : preText.Split('.', StringSplitOptions.RemoveEmptyEntries);
@@ -134,15 +141,16 @@ internal static class UpdateCheck
     /// Parse a GitHub RFC 5988 <c>Link</c> header and return the <c>rel="next"</c> URL when
     /// it points to <c>https://api.github.com/</c>.
     /// </summary>
-    internal static string? ParseNextPageUrl(string? linkHeader)
+    internal static bool TryGetNextPage(string? linkHeader, out string? nextUrl)
     {
-        if (string.IsNullOrWhiteSpace(linkHeader)) return null;
+        nextUrl = null;
+        if (string.IsNullOrWhiteSpace(linkHeader)) return true;
         foreach (var part in linkHeader.Split(','))
         {
             var segments = part.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (segments.Length < 2) continue;
             var urlToken = segments[0];
-            if (!urlToken.StartsWith('<') || !urlToken.EndsWith('>')) continue;
+
             var isNext = false;
             for (var index = 1; index < segments.Length; index++)
             {
@@ -154,15 +162,20 @@ internal static class UpdateCheck
                 }
             }
             if (!isNext) continue;
+            if (!urlToken.StartsWith('<') || !urlToken.EndsWith('>')) return false;
             var candidate = urlToken[1..^1].Trim();
             if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
                 string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase))
+                string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase) &&
+                uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+                uri.AbsolutePath == "/repos/saya-ch/dsh-mobile/releases")
             {
-                return uri.ToString();
+                nextUrl = uri.ToString();
+                return true;
             }
+            return false;
         }
-        return null;
+        return true;
     }
 
     /// <summary>
@@ -241,7 +254,7 @@ internal static class UpdateCheck
 
     /// <summary>
     /// Fetch up to <paramref name="maxPages"/> pages from the GitHub Releases API, stopping
-    /// once a page yields a qualifying <c>windows-v*</c> release so normal checks use one request.
+    /// once a page offers a newer client. A current or older tag cannot rule out a later page.
     /// </summary>
     internal static async Task<UpdateCheckResult> FetchLatestAsync(
         HttpClient client,
@@ -252,8 +265,7 @@ internal static class UpdateCheck
     {
         var allowPrereleases = includePrereleases ?? IsPrereleaseVersion(currentVersion);
         var nextUrl = ReleasesApi;
-        WindowsRelease? best = null;
-        var limit = Math.Max(1, maxPages);
+        var limit = Math.Clamp(maxPages, 1, MaxReleasePages);
 
         for (var page = 0; page < limit && !string.IsNullOrEmpty(nextUrl); page++)
         {
@@ -268,25 +280,14 @@ internal static class UpdateCheck
                 return new UpdateCheckResult(UpdateCheckStatus.InvalidPayload);
             }
 
-            var foundQualifyingOnPage = false;
-            foreach (var candidate in pageReleases)
-            {
-                if (!allowPrereleases && candidate.Prerelease) continue;
-                foundQualifyingOnPage = true;
-                if (best is null || IsNewer(candidate.Version, best.Version)) best = candidate;
-            }
-            if (foundQualifyingOnPage) break;
+            var best = SelectBestCandidate(pageReleases, currentVersion, allowPrereleases);
+            if (best is not null) return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, best);
 
-            nextUrl = response.Headers.TryGetValues("Link", out var linkValues)
-                ? ParseNextPageUrl(string.Join(", ", linkValues))
-                : null;
+            var links = response.Headers.TryGetValues("Link", out var linkValues) ? string.Join(", ", linkValues) : null;
+            if (!TryGetNextPage(links, out nextUrl)) return new UpdateCheckResult(UpdateCheckStatus.InvalidPayload);
         }
 
-        if (best is null || !IsNewer(best.Version, currentVersion))
-        {
-            return new UpdateCheckResult(UpdateCheckStatus.UpToDate);
-        }
-        return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, best);
+        return new UpdateCheckResult(nextUrl is null ? UpdateCheckStatus.UpToDate : UpdateCheckStatus.Incomplete);
     }
 
     private static WindowsRelease? SelectBestCandidate(

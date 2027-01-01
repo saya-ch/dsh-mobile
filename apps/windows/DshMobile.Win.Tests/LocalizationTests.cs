@@ -94,6 +94,7 @@ public class LocalizationTests
             "Pairing_ReneedIrohBody",
             "Diagnosis_TimeoutDirect",
             "Diagnosis_IrohRelayUnsupported",
+            "Diagnosis_IrohRelayPolicyUnsupported",
             "Diagnosis_SidecarDownloadFailed",
         })
         {

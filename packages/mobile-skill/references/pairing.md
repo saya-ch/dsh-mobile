@@ -82,7 +82,7 @@ There is no cookie covering the whole site, and the device cookie only reaches t
 
 ## The iroh descriptor
 
-Encoded as JSON, not a URL. Ten base fields plus one optional `relay` field, no extras:
+Encoded as JSON, not a URL. Ten base fields plus optional `relay` and `relayPolicy` fields, no extras:
 
 | Field | Meaning |
 |---|---|
@@ -97,6 +97,7 @@ Encoded as JSON, not a URL. Ten base fields plus one optional `relay` field, no 
 | `instanceId` | 64 hex; the CA fingerprint |
 | `expiresAt` | epoch ms, at most 10 minutes ahead |
 | `relay` (optional) | Array of 1–8 deduplicated `https://` relay domain origins (≤ 512 UTF-8 bytes total); omitted in `default` mode for legacy clients |
+| `relayPolicy` (optional) | `"custom-only"` or `"relay-only"`; requires a non-empty valid custom `relay` list (public relay domains rejected). Omitted in `mixed` / `default` mode so older clients remain compatible; strict descriptors require matching policy-capable clients |
 
 The descriptor must not exceed 2200 bytes. The phone pairs the transport with `irohCode`, then exchanges `gatewayToken` through the ordinary pairing endpoint for device credentials.
 

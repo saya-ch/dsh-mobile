@@ -11,7 +11,7 @@ internal object PairedDeviceStatusPolicy {
         current.status != PairedDeviceStatus.REVOKED && current.key == requested.key &&
             current.installationId == requested.installationId &&
             (requested.deviceId.isEmpty() || current.deviceId == requested.deviceId) &&
-            current.deviceToken == requested.deviceToken &&
+            current.deviceToken == requested.deviceToken && current.iroh == requested.iroh &&
             current.origin == requested.origin && sameCertificate(current.caCertificate, requested.caCertificate)
 
     /** Preserves names and connection times while updating a current probe's status. */
@@ -36,8 +36,8 @@ internal object PairedDeviceStatusPolicy {
             status = status,
             installationId = if (status == PairedDeviceStatus.REACHABLE) probe?.installationId ?: current.installationId else current.installationId,
             lastReachableAt = if (status == PairedDeviceStatus.REACHABLE) now else current.lastReachableAt,
-            iroh = if (status == PairedDeviceStatus.REACHABLE && current.iroh != null && probe?.irohRelayUrls != null) {
-                current.iroh.copy(relayUrls = probe.irohRelayUrls)
+            iroh = if (status == PairedDeviceStatus.REACHABLE) {
+                current.iroh?.withSyncedRelays(probe?.irohRelayUrls, probe?.irohRelayPolicy)
             } else {
                 current.iroh
             },

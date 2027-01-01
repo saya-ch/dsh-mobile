@@ -11,7 +11,7 @@ import { createHash, X509Certificate } from 'node:crypto'
 // where a CommonJS package exposes only its default export.
 import QRCode from 'qrcode'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
-import { MAX_IROH_RELAY_TOTAL_BYTES, MAX_IROH_RELAY_URLS, normalizeIrohRelayUrl } from './iroh-relay-config.js'
+import { MAX_IROH_RELAY_TOTAL_BYTES, MAX_IROH_RELAY_URLS, normalizeIrohRelayUrl, parseIrohRelaySettings } from './iroh-relay-config.js'
 
 export const PAIRING_DESCRIPTOR_VERSION = 1
 export const PAIRING_DESCRIPTOR_TYPE = 'dsh-mobile-iroh-pairing'
@@ -39,6 +39,7 @@ export interface IrohPairingDescriptor {
   readonly expiresAt: number
   /** Optional host relay origins; absent means the client keeps its own/default n0 relays. */
   readonly relay?: readonly string[]
+  readonly relayPolicy?: 'custom-only' | 'relay-only'
 }
 
 const HEX_ID = /^[a-f0-9]{64}$/u
@@ -101,7 +102,8 @@ export function validatePairingDescriptor(value: unknown, options: { now?: numbe
   const record = value as Record<string, unknown>
   const keys = Object.keys(value).sort()
   const hasRelay = keys.includes('relay')
-  const allowed = hasRelay ? [...FIELDS, 'relay'] : [...FIELDS]
+  const hasPolicy = keys.includes('relayPolicy')
+  const allowed = [...FIELDS, ...(hasRelay ? ['relay'] : []), ...(hasPolicy ? ['relayPolicy'] : [])]
   if (keys.join(',') !== [...allowed].sort().join(',')) reject('invalid_pairing_fields')
   let relay: readonly string[] | undefined
   if (hasRelay) {
@@ -140,6 +142,12 @@ export function validatePairingDescriptor(value: unknown, options: { now?: numbe
   validateCertificate(record.caCertificate, record.instanceId as string, now, record.expiresAt as number)
   const descriptor = Object.fromEntries(FIELDS.map(field => [field, record[field]])) as unknown as Record<string, unknown>
   if (relay !== undefined) descriptor.relay = relay
+  if (hasPolicy) {
+    const policy = record.relayPolicy
+    if (!relay || (policy !== 'custom-only' && policy !== 'relay-only')) reject('invalid_pairing_relay')
+    try { parseIrohRelaySettings({ mode: 'custom', urls: relay, policy }) } catch { reject('invalid_pairing_relay') }
+    descriptor.relayPolicy = policy
+  }
   const frozen = Object.freeze(descriptor) as unknown as IrohPairingDescriptor
   if (Buffer.byteLength(JSON.stringify(frozen), 'utf8') > MAX_PAIRING_DESCRIPTOR_BYTES) reject('pairing_descriptor_too_large')
   return frozen
@@ -167,7 +175,7 @@ export function decodePairingDescriptor(encoded: string, options: { now?: number
   // integers. Count key tokens only after that validation: JSON.parse otherwise
   // silently discards a repeated key, creating cross-parser ambiguity.
   const keys = encoded.match(/"(?:[^"\\]|\\[\s\S])*"\s*:/gu) ?? []
-  if (keys.length !== FIELDS.length + (descriptor.relay === undefined ? 0 : 1)) reject('duplicate_pairing_fields')
+  if (keys.length !== Object.keys(descriptor).length) reject('duplicate_pairing_fields')
   return descriptor
 }
 

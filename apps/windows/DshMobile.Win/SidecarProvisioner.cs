@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 namespace DshMobile.Win;
 
 /// <summary>
-/// Acquires and verifies the official iroh sidecar. The 14.4 MiB / 15.2 MB executable is NOT
+/// Acquires and verifies the official iroh sidecar. The 15.3 MiB / 16.1 MB executable is NOT
 /// stored in this repository: it is obtained from the pinned upstream release (the
 /// exact URL, byte count and SHA-256 live in <c>src/iroh-component.ts</c>, mirrored
 /// in <c>sidecar/manifest.json</c>) and re-verified before every launch. A verified
@@ -22,12 +22,12 @@ internal readonly record struct SidecarDownloadProgress(long ReceivedBytes, long
 internal static class SidecarProvisioner
 {
     internal const string FileName = "dsh-mobile-iroh-host-win32-x64.exe";
-    internal const string Version = "0.1.0-alpha.3";
+    internal const string Version = "0.1.0-alpha.5";
     internal const string DownloadUrl =
         "https://unpkg.com/dsh-mobile-iroh@" + Version + "/native/" + FileName;
-    internal const long ExpectedBytes = 15151616;
+    internal const long ExpectedBytes = 16056320;
     internal const string ExpectedSha256 =
-        "86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b";
+        "fb1378f3c05d6b8b0119fcf2e1efc2c493cf12d82ae8ac152dc04ee139f0454d";
 
     internal static string CachePath(string dataRoot) =>
         Path.Combine(dataRoot, "components", "iroh", Version, FileName);

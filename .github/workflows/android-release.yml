@@ -102,6 +102,14 @@ jobs:
       - name: Remove signing keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/dsh-mobile-release.jks"
+      - name: Prepare release descriptor and verify both APK identities
+        run: |
+          version="${GITHUB_REF_NAME#android-v}"
+          node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs"; const gradle=readFileSync("apps/mobile/android/app/build.gradle.kts","utf8"); const version=gradle.match(/^\s*versionName\s*=\s*"([^"]+)"\s*$/m)[1]; const versionCode=Number(gradle.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)[1]); writeFileSync("dsh-mobile-android-release.json", JSON.stringify({version, versionCode, releaseTag:process.env.GITHUB_REF_NAME}, null, 2)+"\n");'
+          node scripts/verify-android-apk-identity.mjs \
+            "$ANDROID_HOME/build-tools/36.0.0/aapt2" "$GITHUB_REF_NAME" \
+            apps/mobile/android/app/build.gradle.kts dsh-mobile-android-release.json \
+            "dsh-mobile-android-v${version}-iroh.apk" "dsh-mobile-android-v${version}.apk"
       - name: Upload the R8 mappings
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
@@ -336,11 +344,9 @@ jobs:
               exit 1
             fi
           done
-      - name: Name Android package and prepare release descriptor
+      - name: Write Android package checksums
         run: |
-          version="${GITHUB_REF_NAME#android-v}"
           for apk in dsh-mobile-android-v*.apk; do sha256sum "$apk" > "$apk.sha256"; done
-          node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs"; const gradle=readFileSync("apps/mobile/android/app/build.gradle.kts","utf8"); const version=gradle.match(/^\s*versionName\s*=\s*"([^"]+)"\s*$/m)[1]; const versionCode=Number(gradle.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)[1]); writeFileSync("dsh-mobile-android-release.json", JSON.stringify({version, versionCode, releaseTag:process.env.GITHUB_REF_NAME}, null, 2)+"\n");'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-package

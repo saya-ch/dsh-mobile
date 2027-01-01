@@ -10,7 +10,7 @@
 
 ## 下载
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe)**· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)**· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导**选择安装位置**（默认 `%LocalAppData%\Programs\DshMobile`，不需要管理员权限），完成后从开始菜单启动，也可以勾选创建桌面快捷方式。
 
@@ -23,7 +23,7 @@
 <details>
 <summary>需要便携版（不写注册表、整个文件夹可拷走）</summary>
 
-[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip)· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip.sha256)
+[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip)· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
 
 解压到任意可写目录，运行 `DshMobile.Win.exe`。不安装任何东西，也不写注册表；整个文件夹可以拷走，`data\` 就在程序旁边。
 
@@ -33,7 +33,7 @@
 
 下载后可以用 `Get-FileHash <文件> -Algorithm SHA256` 与校验文件比对。
 
-> **独立发布**：当前版本 `0.1.10`，在独立的 `windows-v*` 通道发布，不随插件发布，也不在 npm 包里。遇到问题反馈时请附 `data\client.log`。
+> **独立发布**：当前版本 `0.1.12`，在独立的 `windows-v*` 通道发布，不随插件发布，也不在 npm 包里。遇到问题反馈时请附 `data\client.log`。
 
 ## 系统要求
 
@@ -43,13 +43,13 @@
 | 架构 | **x64**（不支持 ARM64；也不能在 Linux/macOS 上运行或编译） |
 | 运行时 | 不需要安装 .NET（自包含发布） |
 | WebView2 | Evergreen Runtime。Windows 11 自带；Windows 10 需装一次，见 https://developer.microsoft.com/microsoft-edge/webview2 |
-| 首次 iroh 连接 | 需联网下载并校验官方组件（约 14.4 MiB / 15,151,616 字节；若本地插件已安装同版本组件则优先复用） |
+| 首次 iroh 连接 | 需联网下载并校验官方组件（约 15.3 MiB / 16,056,320 字节；若本地插件已安装同版本组件则优先复用） |
 
 ## 功能
 
 ### 连接
 
-- **三种通道**：`局域网`、`远程`（都粘贴 `https://…/mobile-access/pair#…` 配对链接）、`iroh`（粘贴 iroh 配对内容，由官方组件建立加密隧道）。配对描述符里的可选 `relay` 列表会存入设备记录的 `RelayUrls` 并经 `--relay-url` 传给 `phone-sim` sidecar；由于自定义/官方中继参数需要 sidecar **0.1.0-alpha.3 及以上**，若当前固定组件版本低于 `0.1.0-alpha.3`，携带 `RelayUrls` 的连接会明确提示需要更新组件（默认 n0 不受影响）。此外，当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
+- **三种通道**：`局域网`、`远程`（都粘贴 `https://…/mobile-access/pair#…` 配对链接）、`iroh`（粘贴 iroh 配对内容，由官方组件建立加密隧道）。配对描述符里的可选 `relay` 列表与 `relayPolicy`（`custom-only` / `relay-only`）会存入设备记录并经 `--relay-url` / `--relay-policy` 传给 `phone-sim` sidecar；自定义/官方中继参数需要 sidecar **0.1.0-alpha.3 及以上**，严格中继策略与 `network-change` 需要固定组件 **0.1.0-alpha.5 及以上**，版本过旧时会明确提示需要更新组件（默认 n0 不受影响）。此外，当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
 - **局域网发现**：扫描局域网或手动输入地址查找电脑，找到后再粘贴该电脑的配对链接；链接地址与发现结果不一致会提醒确认。
 - **免扫码重连**：配对一次后，以后直接点「连接」即可。
 - **地址跟随**：远程地址变化或凭据过期时，可粘贴同一台电脑的当前链接更新地址并保留名称。已固定证书的电脑只接受同样要求固定证书的链接，不会被降级。
@@ -72,7 +72,7 @@
 
 ### 更新
 
-- **应用内更新**：设置页底部可以检查新的 `windows-v*` 版本。若该版本提供安装包，按钮会变成「更新到 x.y.z」，点击后下载安装包（显示进度、可取消），用发布页的 `.sha256` 校验文件，通过后启动安装程序并退出；校验不通过会删除下载、绝不运行。安装程序固定装到当前目录，`data\` 里的配对、设置与日志都会保留，升级完成后重新打开客户端即可。只发布便携 zip 的旧版本会改为给出下载页链接。
+- **应用内更新**：启动后会静默检查 `windows-v*` 新版本，设置页底部也可手动检查。手动检查优先。只有同时提供安装包和 `.sha256` 校验文件时，按钮才会变成「更新到 x.y.z」。点击后下载安装包（显示进度、可取消），校验通过后启动安装程序并退出。校验失败或中断时会清理下载文件。安装程序固定装到当前目录，`data\` 里的配对、设置与日志都会保留。若缺少安装包或校验文件，可打开该版本的发布页手动下载。
 
 ### 安全
 

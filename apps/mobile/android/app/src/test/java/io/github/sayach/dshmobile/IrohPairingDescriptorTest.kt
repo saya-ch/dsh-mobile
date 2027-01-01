@@ -140,6 +140,71 @@ class IrohPairingDescriptorTest {
     }
 
     @Test
+    fun strictRelayPoliciesRequireANonemptyRelayListAndExactWireValue() {
+        val relay = org.json.JSONArray().put("https://relay.example.com/")
+        for (policy in IrohRelayPolicy.entries) {
+            val strict = descriptor().put("relay", relay).put("relayPolicy", policy.wireName)
+            val parsed = IrohPairingDescriptor.parse(strict.toString(), now)
+            assertEquals(policy, parsed.binding.relayPolicy)
+            assertEquals(listOf("https://relay.example.com/"), parsed.binding.relayUrls)
+            val duplicate = strict.toString().dropLast(1) + ",\"relayPolicy\":\"${policy.wireName}\"}"
+            assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(duplicate, now) }
+            strict.remove("relay")
+            assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(strict.toString(), now) }
+            strict.put("relay", org.json.JSONArray())
+            assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(strict.toString(), now) }
+        }
+        val mixed = descriptor().put("relay", relay)
+        assertNull(IrohPairingDescriptor.parse(mixed.toString(), now).binding.relayPolicy)
+        for (value in listOf("", "mixed", "CUSTOM-ONLY", "relay-only ", 1, JSONObject.NULL, relay)) {
+            mixed.put("relayPolicy", value)
+            assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(mixed.toString(), now) }
+        }
+    }
+
+    @Test
+    fun strictPoliciesRejectDefaultInfrastructureWhileMixedDescriptorsRemainCompatible() {
+        for (host in listOf("relay.saya.work", "iroh.link", "a.iroh.link", "n0.computer", "a.n0.computer",
+            "iroh.network", "a.iroh.network")) {
+            for (url in listOf("https://$host/", "https://${host.uppercase()}.:8443/")) {
+                val json = descriptor().put("relay", org.json.JSONArray().put(url))
+                assertNull(IrohPairingDescriptor.parse(json.toString(), now).binding.relayPolicy)
+                for (policy in IrohRelayPolicy.entries) {
+                    json.put("relayPolicy", policy.wireName)
+                    assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(json.toString(), now) }
+                }
+            }
+        }
+        val own = descriptor().put("relay", org.json.JSONArray().put("https://not-iroh.link.example.com/"))
+            .put("relayPolicy", "custom-only")
+        assertEquals(IrohRelayPolicy.CUSTOM_ONLY, IrohPairingDescriptor.parse(own.toString(), now).binding.relayPolicy)
+    }
+
+    @Test
+    fun authenticatedRelaySyncOnlyUpdatesNodesWithinThePairedPolicy() {
+        val nodes = listOf("https://new.example.com/")
+        val mixed = IrohDeviceBinding("a".repeat(64), 48443, listOf("https://old.example.com/"))
+        assertEquals(nodes, mixed.withSyncedRelays(nodes).relayUrls)
+        assertEquals(nodes, mixed.withSyncedRelays(nodes, "mixed").relayUrls)
+        for (policy in listOf("custom-only", "relay-only", "unknown", "")) {
+            assertEquals(mixed, mixed.withSyncedRelays(nodes, policy))
+        }
+        assertEquals(mixed, mixed.withSyncedRelays(listOf("http://bad.example.com/")))
+        for (policy in IrohRelayPolicy.entries) {
+            val strict = mixed.copy(relayPolicy = policy)
+            assertEquals(strict, strict.withSyncedRelays(nodes))
+            for (other in listOf("mixed", "unknown", "", "${policy.wireName} ") + IrohRelayPolicy.entries.filter { it != policy }.map { it.wireName }) {
+                assertEquals(strict, strict.withSyncedRelays(nodes, other))
+            }
+            assertEquals(strict.copy(relayUrls = nodes), strict.withSyncedRelays(nodes, policy.wireName))
+            assertEquals(strict.copy(relayUrls = nodes), strict.withSyncedRelays(listOf("https://NEW.example.com:443"), policy.wireName))
+            for (invalid in listOf(emptyList(), listOf("https://relay.saya.work/"), listOf("https://a.iroh.link./"), listOf("http://bad.example.com/"))) {
+                assertEquals(strict, strict.withSyncedRelays(invalid, policy.wireName))
+            }
+        }
+    }
+
+    @Test
     fun invalidRelayArraysAreRejected() {
         val valid = descriptor()
         for (relay in listOf<Any>(

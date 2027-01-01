@@ -90,7 +90,7 @@ class SameHostSwitchWiringTest {
     @Test fun foregroundProbeUsesCancellationAndTheExistingCredentialPhysicalSlot() {
         val check = method(source(), "checkSameHostConnection")
         assertTrue(check.contains("restoreWorkGate.submit("))
-        assertTrue(check.contains("workExecutor = sameHostProbeExecutor"))
+        assertTrue(check.contains("workExecutor = networkProbeScheduler.externalExecutor"))
         val text = source()
         assertTrue(text.contains("private val sameHostProbeExecutor = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,"))
         assertTrue(text.contains("TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(1)"))

@@ -39,10 +39,11 @@ internal object TaskNotificationPublisher {
         tag: String,
         navigate: String,
         deviceKey: String?,
-    ) {
+    ): Boolean {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: throw IllegalStateException("notification service is unavailable")
         ensureChannel(context, manager)
+        if (!canPost(context)) return false
         // The producer owns this identity: a page and the background stream may use different computers.
         val openApp = contentIntent(context, tag, navigate, deviceKey)
         val shownTitle = title.ifEmpty { body }
@@ -53,10 +54,12 @@ internal object TaskNotificationPublisher {
             .setContentText(if (shownBody.isEmpty()) null else shownBody)
             .setContentIntent(openApp)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .build().apply { extras.putString(TaskSessionNavigation.EXTRA_DEVICE_KEY, deviceKey) }
         cancelLegacyRecord(manager, tag, deviceKey)
         manager.notify(BackgroundTaskNotification.scopedTag(tag, deviceKey), NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
+        return true
     }
 
     /**

@@ -94,6 +94,104 @@ class NativeAuthClientTest {
     }
 
     @Test
+    fun nativeAuthRequestsOptInToPolicyAwareRelaySyncWithoutRealNetwork() {
+        for (operation in listOf("pair", "renew", "probe")) {
+            var connection: javax.net.ssl.HttpsURLConnection? = null
+            val response = when (operation) {
+                "pair" -> validPairResponse()
+                "renew" -> validRenewResponse()
+                else -> validProbeResponse()
+            }.apply {
+                put("sessionExpiresAt", System.currentTimeMillis() + 30_000)
+                if (operation != "renew") put("deviceExpiresAt", System.currentTimeMillis() + 60_000)
+                if (operation == "probe") remove("sessionExpiresAt")
+                put("irohRelay", JSONArray().put("https://relay.example.com/"))
+                put("irohRelayPolicy", "custom-only")
+            }
+            val transport = object : TransportEndpoint {
+                override fun open(origin: GatewayOrigin, path: String): javax.net.ssl.HttpsURLConnection =
+                    object : javax.net.ssl.HttpsURLConnection(java.net.URL(origin.serialized + path)) {
+                        override fun disconnect() = Unit
+                        override fun usingProxy() = false
+                        override fun connect() = Unit
+                        override fun getResponseCode() = 200
+                        override fun getContentType() = "application/json"
+                        override fun getInputStream() = ByteArrayInputStream(response.toString().toByteArray())
+                        override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                        override fun getCipherSuite() = ""
+                        override fun getLocalCertificates() = null
+                        override fun getServerCertificates() = emptyArray<java.security.cert.Certificate>()
+                    }.also { connection = it }
+            }
+            val policy = when (operation) {
+                "pair" -> NativeAuthClient.pair(origin, "token", null, instanceId, transport = transport).irohRelayPolicy
+                "renew" -> NativeAuthClient.renew(origin, "token", null, instanceId, transport = transport).irohRelayPolicy
+                else -> NativeAuthClient.probe(origin, "token", null, instanceId, transport = transport).irohRelayPolicy
+            }
+            assertEquals("1", connection!!.getRequestProperty("X-DSH-Mobile-Iroh-Relay"))
+            assertEquals("1", connection!!.getRequestProperty("X-DSH-Mobile-Iroh-Relay-Policy"))
+            assertEquals("custom-only", policy)
+            assertEquals(if (operation == "probe") 8_000 else 30_000, connection!!.readTimeout)
+        }
+        // Iroh probes allow HEAL_BUDGET (12s) to finish before timing out.
+        var irohConnection: javax.net.ssl.HttpsURLConnection? = null
+        val irohOrigin = GatewayOrigin.parse("https://${"a".repeat(32)}.${"b".repeat(32)}.iroh.localhost")!!
+        val irohResponse = validProbeResponse().put("deviceExpiresAt", System.currentTimeMillis() + 60_000)
+        val irohTransport = object : TransportEndpoint {
+            override fun open(origin: GatewayOrigin, path: String): javax.net.ssl.HttpsURLConnection =
+                object : javax.net.ssl.HttpsURLConnection(java.net.URL(origin.serialized + path)) {
+                    override fun disconnect() = Unit
+                    override fun usingProxy() = false
+                    override fun connect() = Unit
+                    override fun getResponseCode() = 200
+                    override fun getContentType() = "application/json"
+                    override fun getInputStream() = ByteArrayInputStream(irohResponse.toString().toByteArray())
+                    override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                    override fun getCipherSuite() = ""
+                    override fun getLocalCertificates() = null
+                    override fun getServerCertificates() = emptyArray<java.security.cert.Certificate>()
+                }.also { irohConnection = it }
+        }
+        NativeAuthClient.probe(irohOrigin, "token", null, instanceId, transport = irohTransport)
+        assertEquals(14_000, irohConnection!!.readTimeout)
+    }
+
+    @Test
+    fun relayPolicyAttestationIsStrictAndBackwardsCompatible() {
+        assertNull(parseSession(validPairResponse(), true).irohRelayPolicy)
+        assertNull(parseProbe(validProbeResponse().put("irohRelay", JSONArray())).irohRelayPolicy)
+        for (policy in listOf("mixed", "custom-only", "relay-only")) {
+            val relay = JSONArray().put("https://relay.example.com/")
+            assertEquals(policy, parseSession(validPairResponse().put("irohRelay", relay).put("irohRelayPolicy", policy), true).irohRelayPolicy)
+            assertEquals(policy, parseSession(validRenewResponse().put("irohRelay", relay).put("irohRelayPolicy", policy), false).irohRelayPolicy)
+            assertEquals(policy, parseProbe(validProbeResponse().put("irohRelay", relay).put("irohRelayPolicy", policy)).irohRelayPolicy)
+        }
+        assertEquals("mixed", parseProbe(validProbeResponse().put("irohRelay", JSONArray()).put("irohRelayPolicy", "mixed")).irohRelayPolicy)
+        val mutations = listOf<(JSONObject) -> Unit>(
+            { it.put("irohRelayPolicy", "mixed") }, // Policy without its list is not an attestation.
+            { it.put("irohRelay", JSONArray()).put("irohRelayPolicy", "custom-only") },
+            { it.put("irohRelay", JSONArray()).put("irohRelayPolicy", "relay-only") },
+        ) + listOf<Any>("", "CUSTOM-ONLY", "custom-only ", "unknown", 1, JSONObject.NULL).map { bad ->
+            { response: JSONObject -> response.put("irohRelay", JSONArray().put("https://relay.example.com/")).put("irohRelayPolicy", bad); Unit }
+        } + IrohRelayPolicy.entries.flatMap { policy ->
+            listOf("relay.saya.work", "a.iroh.link", "n0.computer", "a.iroh.network.").map { host ->
+                { response: JSONObject -> response.put("irohRelay", JSONArray().put("https://$host/")).put("irohRelayPolicy", policy.wireName); Unit }
+            }
+        }
+        for (mutate in mutations) {
+            assertEquals(NativeAuthFailureKind.INVALID_RESPONSE, assertThrows(NativeAuthFailure::class.java) {
+                parseSession(validPairResponse().apply(mutate), true)
+            }.kind)
+            assertEquals(NativeAuthFailureKind.INVALID_RESPONSE, assertThrows(NativeAuthFailure::class.java) {
+                parseSession(validRenewResponse().apply(mutate), false)
+            }.kind)
+            assertEquals(NativeAuthFailureKind.INVALID_RESPONSE, assertThrows(NativeAuthFailure::class.java) {
+                parseProbe(validProbeResponse().apply(mutate))
+            }.kind)
+        }
+    }
+
+    @Test
     fun readsTheCompleteResponseBeforeTheLimit() {
         val source = "discovery".toByteArray()
 
@@ -239,10 +337,14 @@ class NativeAuthClientTest {
         assertEquals(800, lan.bootstrapReadMs)
         assertEquals(3_000, lan.authConnectMs)
         assertEquals(5_000, lan.authReadMs)
+        assertEquals(5_000, lan.probeReadMs)
+        assertEquals(5_000, lan.irohProbeReadMs)
         assertEquals(3_000, remote.bootstrapConnectMs)
         assertEquals(5_000, remote.bootstrapReadMs)
         assertEquals(10_000, remote.authConnectMs)
         assertEquals(30_000, remote.authReadMs)
+        assertEquals(8_000, remote.probeReadMs)
+        assertEquals(14_000, remote.irohProbeReadMs)
         assertEquals(remote, iroh)
     }
 

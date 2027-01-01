@@ -211,6 +211,61 @@ public class DeviceStoreTests
         }
     }
 
+    [Theory]
+    [InlineData("custom-only")]
+    [InlineData("relay-only")]
+    public void StrictRelayPolicySurvivesReloadAndIgnoresGatewayLists(string policy)
+    {
+        var (_, der, id) = TestCertificates.CreateCa();
+        var endpoint = new string('a', 64);
+        var hostname = PairingDescriptor.DeriveHostname(endpoint);
+        var device = new SavedDevice
+        {
+            EndpointId = endpoint,
+            Hostname = hostname,
+            Origin = $"https://{hostname}:25443",
+            LocalPort = 25443,
+            InstanceId = id,
+            CaDerBase64 = Convert.ToBase64String(der),
+            RelayUrls = ["https://relay.example.com/"],
+            RelayPolicy = policy,
+        };
+        var path = Path.Combine(Path.GetTempPath(), $"dsh-iroh-policy-{Guid.NewGuid():N}.json");
+        try
+        {
+            new DeviceStore(path, _ => { }).Upsert(device, _ => { });
+            var store = new DeviceStore(path, _ => { });
+            Assert.False(store.UpdateRelayUrls(endpoint, [], _ => { }));
+            Assert.False(store.UpdateRelayUrls(endpoint, ["https://other.example.com/"], _ => { }));
+            foreach (var saved in new[] { store.All.Single(), new DeviceStore(path, _ => { }).All.Single() })
+            {
+                Assert.Equal(policy, saved.RelayPolicy);
+                Assert.Equal(device.RelayUrls, saved.RelayUrls);
+            }
+
+            var json = File.ReadAllText(path);
+            foreach (var host in new[] { "relay.saya.work", "RELAY.SAYA.WORK.", "iroh.link", "relay.iroh.link.",
+                "n0.computer", "relay.n0.computer.", "iroh.network", "relay.iroh.network." })
+            {
+                var url = PairingDescriptor.NormalizeRelayUrls(new[] { $"https://{host}/" }).Single();
+                var official = json.Replace("https://relay.example.com/", url);
+                File.WriteAllText(path, official);
+                Assert.Empty(new DeviceStore(path, _ => { }).All);
+                // Removing only strict mode restores the previously accepted legacy record.
+                File.WriteAllText(path, official.Replace($"\"RelayPolicy\": \"{policy}\"", "\"RelayPolicy\": null"));
+                Assert.Single(new DeviceStore(path, _ => { }).All);
+            }
+            File.WriteAllText(path, json.Replace(policy, "unknown"));
+            Assert.Empty(new DeviceStore(path, _ => { }).All);
+            device.RelayUrls = [];
+            Assert.Throws<FormatException>(() => device.Validate());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void AdoptNewOrigin_RejectsDifferentComputer()
     {

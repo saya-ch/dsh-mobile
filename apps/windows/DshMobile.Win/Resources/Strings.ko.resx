@@ -610,6 +610,9 @@ Windows 클라이언트를 최신 버전으로 업데이트하십시오(설정 �
     <value>연결 시간이 초과되었습니다. 컴퓨터 측 게이트웨이가 실행 중이고 접근 가능한지 확인한 후 다시 시도하십시오.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>이 페어링에는 엄격한 릴레이 정책(--relay-policy)이 필요합니다. 클라이언트를 업데이트하고 iroh 구성 요소 버전 {0} 이상을 사용하세요.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>현재 iroh 구성 요소 버전은 사용자 지정 릴레이(--relay-url)를 지원하지 않습니다.
 
@@ -983,7 +986,7 @@ EndpointId: {0}
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>버전 {0}에 SHA-256 검증 파일이 없어 설치 패키지의 무결성을 확인할 수 없으므로 설치를 취소했습니다. 직접 내려받으십시오: {1}</value>
+    <value>버전 {0}에 SHA-256 검증 파일이 없어 설치 패키지의 무결성을 확인할 수 없습니다. 직접 내려받으십시오: {1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

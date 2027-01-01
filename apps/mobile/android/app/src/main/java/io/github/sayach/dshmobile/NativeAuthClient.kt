@@ -25,6 +25,7 @@ internal data class NativeSession(
     val sessionExpiresAt: Long,
     val installationId: String? = null,
     val irohRelayUrls: List<String>? = null,
+    val irohRelayPolicy: String? = null,
 )
 
 internal data class NativeProbe(
@@ -34,6 +35,7 @@ internal data class NativeProbe(
     val deviceExpiresAt: Long,
     val installationId: String? = null,
     val irohRelayUrls: List<String>? = null,
+    val irohRelayPolicy: String? = null,
 )
 
 internal enum class NativeAuthFailureKind {
@@ -74,6 +76,8 @@ internal data class NativeAuthTimeouts(
     val bootstrapReadMs: Int,
     val authConnectMs: Int,
     val authReadMs: Int,
+    val probeReadMs: Int,
+    val irohProbeReadMs: Int = probeReadMs,
 )
 
 /** Keeps LAN failures fast while allowing mobile networks and remote relays enough time to respond. */
@@ -84,6 +88,9 @@ internal fun nativeAuthTimeouts(host: String): NativeAuthTimeouts =
             bootstrapReadMs = 5_000,
             authConnectMs = 10_000,
             authReadMs = 30_000,
+            probeReadMs = 8_000,
+            // Must exceed Rust HEAL_BUDGET (12s) so probes do not kill self-healing carriers.
+            irohProbeReadMs = 14_000,
         )
     } else {
         NativeAuthTimeouts(
@@ -91,6 +98,8 @@ internal fun nativeAuthTimeouts(host: String): NativeAuthTimeouts =
             bootstrapReadMs = 800,
             authConnectMs = 3_000,
             authReadMs = 5_000,
+            probeReadMs = 5_000,
+            irohProbeReadMs = 5_000,
         )
     }
 
@@ -145,6 +154,9 @@ internal object NativeAuthClient {
         expectedInstanceId,
         cancellation,
         transport,
+        readTimeoutMs = { timeouts ->
+            if (IrohDeviceBinding.isIrohHost(origin.host)) timeouts.irohProbeReadMs else timeouts.probeReadMs
+        },
     ) { input -> parseNativeProbeResponse(input, origin, expectedInstanceId) }
 
     /** Only an explicit 404 yields an absent CA; the pairing key decides whether that is allowed. */
@@ -232,6 +244,7 @@ internal object NativeAuthClient {
         expectedInstanceId: String,
         cancellation: NativeConnectionCancellation?,
         transport: TransportEndpoint,
+        readTimeoutMs: (NativeAuthTimeouts) -> Int = NativeAuthTimeouts::authReadMs,
         parser: (InputStream) -> T,
     ): T {
         cancellation?.throwIfCancelled()
@@ -245,12 +258,13 @@ internal object NativeAuthClient {
                 if (caCertificate != null) connection.sslSocketFactory = PinnedTls.socketFactory(caCertificate)
                 connection.requestMethod = "POST"
                 connection.connectTimeout = timeouts.authConnectMs
-                connection.readTimeout = timeouts.authReadMs
+                connection.readTimeout = readTimeoutMs(timeouts)
                 connection.instanceFollowRedirects = false
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setRequestProperty("X-DSH-Mobile-Capabilities", "installation-id")
                 connection.setRequestProperty("X-DSH-Mobile-Iroh-Relay", "1")
+                connection.setRequestProperty("X-DSH-Mobile-Iroh-Relay-Policy", "1")
                 connection.setRequestProperty("Origin", origin.serialized)
                 connection.setRequestProperty("Sec-Fetch-Site", "same-origin")
                 cancellation?.throwIfCancelled()
@@ -340,7 +354,7 @@ private fun parseNativeSession(
     val actualKeys = mutableSetOf<String>()
     val keys = response.keys()
     while (keys.hasNext()) actualKeys += keys.next()
-    if (actualKeys - setOf("installationId", "irohRelay") != expectedKeys) invalidNativeAuthResponse()
+    if (actualKeys - setOf("installationId", "irohRelay", "irohRelayPolicy") != expectedKeys) invalidNativeAuthResponse()
 
     val instanceId = requiredString(response, "instanceId", INSTANCE_ID_PATTERN)
     if (instanceId != expectedInstanceId) invalidNativeAuthResponse()
@@ -371,6 +385,7 @@ private fun parseNativeSession(
         sessionExpiresAt = sessionExpiresAt,
         installationId = optionalInstallationId(response),
         irohRelayUrls = optionalIrohRelayUrls(response),
+        irohRelayPolicy = optionalIrohRelayPolicy(response),
     )
 }
 
@@ -408,7 +423,7 @@ internal fun parseNativeProbeResponse(
     val keys = mutableSetOf<String>()
     val iterator = response.keys()
     while (iterator.hasNext()) keys += iterator.next()
-    if (keys - setOf("installationId", "irohRelay") != setOf("instanceId", "deviceId", "deviceExpiresAt")) invalidNativeAuthResponse()
+    if (keys - setOf("installationId", "irohRelay", "irohRelayPolicy") != setOf("instanceId", "deviceId", "deviceExpiresAt")) invalidNativeAuthResponse()
     val instanceId = requiredString(response, "instanceId", INSTANCE_ID_PATTERN)
     if (instanceId != expectedInstanceId) invalidNativeAuthResponse()
     val deviceId = requiredString(response, "deviceId", DEVICE_ID_PATTERN)
@@ -420,6 +435,7 @@ internal fun parseNativeProbeResponse(
         deviceExpiresAt,
         optionalInstallationId(response),
         optionalIrohRelayUrls(response),
+        optionalIrohRelayPolicy(response),
     )
 }
 
@@ -459,6 +475,20 @@ internal fun readAtMost(input: InputStream, limit: Int): ByteArray {
 /** Only authenticated native responses may supply this grouping hint; never discovery. */
 private fun optionalInstallationId(response: JSONObject): String? =
     if (!response.has("installationId")) null else requiredString(response, "installationId", INSTANCE_ID_PATTERN)
+
+/** Policy is optional for legacy responses, but cannot appear without its node list. */
+private fun optionalIrohRelayPolicy(response: JSONObject): String? {
+    if (!response.has("irohRelayPolicy")) return null
+    val policy = response.opt("irohRelayPolicy") as? String ?: invalidNativeAuthResponse()
+    if (policy != "mixed" && IrohRelayPolicy.parse(policy) == null) invalidNativeAuthResponse()
+    if (!response.has("irohRelay")) invalidNativeAuthResponse()
+    val urls = optionalIrohRelayUrls(response) ?: invalidNativeAuthResponse()
+    val strictPolicy = IrohRelayPolicy.parse(policy)
+    if (strictPolicy != null && !IrohDeviceBinding("a".repeat(64), 48443, urls, strictPolicy).isValid()) {
+        invalidNativeAuthResponse()
+    }
+    return policy
+}
 
 /** Authenticated native responses supply canonical iroh relay URLs; an empty array selects default relays. */
 private fun optionalIrohRelayUrls(response: JSONObject): List<String>? {

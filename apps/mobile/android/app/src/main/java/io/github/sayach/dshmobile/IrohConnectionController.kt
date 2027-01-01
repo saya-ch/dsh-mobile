@@ -11,7 +11,15 @@ internal data class IrohConnectionRequest(
     val dataDirectory: String,
     val localPort: Int = 25443,
     val relayUrls: List<String> = emptyList(),
-)
+    val relayPolicy: IrohRelayPolicy? = null,
+) {
+    fun nativeRelayArgument(): String {
+        val urls = relayUrls.joinToString("\n")
+        if (relayPolicy == null) return urls
+        require(relayUrls.isNotEmpty()) { "Strict iroh relay policy requires a relay" }
+        return "policy:${relayPolicy.wireName}\n$urls"
+    }
+}
 
 /** Request ids scope cleanup so a late result cannot close the next computer's session. */
 internal interface IrohTransportNative {
@@ -41,6 +49,7 @@ internal data class IrohCarrierSession(
     val endpoint: IrohEndpointMetadata,
     /** Relay origins this session was dialled with; empty means the stock n0 relays. */
     val relayUrls: List<String> = emptyList(),
+    val relayPolicy: IrohRelayPolicy? = null,
 )
 
 /**
@@ -78,7 +87,7 @@ internal class IrohConnectionController(
                     dispatch {
                         if (!owns(id)) { release(id); return@dispatch }
                         result.fold(
-                            onSuccess = { onConnected(IrohCarrierSession(id, it, request.relayUrls)) },
+                            onSuccess = { onConnected(IrohCarrierSession(id, it, request.relayUrls, request.relayPolicy)) },
                             onFailure = {
                                 synchronized(this) { if (current == id) current = null }
                                 release(id)
@@ -115,12 +124,17 @@ internal class IrohConnectionController(
         else try { native.status(requestId) } catch (_: Exception) { IrohTransportStatus.DISCONNECTED }
 
     /** Notify the active native transport that device network interfaces changed. */
-    fun notifyNetworkChange() {
-        val id = synchronized(this) { if (disposed) null else current } ?: return
-        runCatching {
+    fun notifyNetworkChange(onNotified: () -> Unit = {}) {
+        val id = synchronized(this) { if (disposed) null else current }
+        if (id == null) { onNotified(); return }
+        try {
             worker.execute {
-                if (owns(id)) runCatching { native.networkChange(id) }
+                if (!owns(id)) return@execute
+                if (runCatching { native.networkChange(id) }.isFailure) return@execute
+                dispatch { if (owns(id)) onNotified() }
             }
+        } catch (_: Exception) {
+            // An unavailable worker is not a successful native notification.
         }
     }
 

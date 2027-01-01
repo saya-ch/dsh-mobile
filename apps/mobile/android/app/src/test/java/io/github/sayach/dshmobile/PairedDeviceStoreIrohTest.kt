@@ -12,9 +12,13 @@ import org.junit.Test
 private class IrohMemoryPreferences : CredentialPreferences {
     val strings = linkedMapOf<String, String>()
     val flags = linkedMapOf<String, Boolean>()
+    var rejectWrites = false
     override fun string(key: String): String? = strings[key]
     override fun boolean(key: String): Boolean = flags[key] ?: false
-    override fun write(strings: Map<String, String>, booleans: Map<String, Boolean>) { this.strings.putAll(strings); flags.putAll(booleans) }
+    override fun write(strings: Map<String, String>, booleans: Map<String, Boolean>) {
+        if (rejectWrites) throw java.io.IOException("test write rejected")
+        this.strings.putAll(strings); flags.putAll(booleans)
+    }
     override fun clear() { strings.clear(); flags.clear() }
 }
 
@@ -66,6 +70,96 @@ class PairedDeviceStoreIrohTest {
         store.upsert(record(binding))
         val loaded = store.load().single()
         assertEquals(binding, loaded.iroh)
+    }
+
+    @Test fun strictPoliciesSurviveEncryptedReloadAndRejectEmptyRelayLists() {
+        val preferences = IrohMemoryPreferences()
+        val encryption = IrohJvmEncryption()
+        val store = PairedDeviceStore(preferences, encryption)
+        for (policy in IrohRelayPolicy.entries) {
+            val binding = IrohDeviceBinding(endpoint, 25443, listOf("https://relay.example.com/"), policy)
+            store.upsert(record(binding))
+            assertEquals(binding, PairedDeviceStore(preferences, encryption).load().single().iroh)
+            assertThrows(IllegalArgumentException::class.java) {
+                store.upsert(record(binding.copy(relayUrls = emptyList())))
+            }
+            assertEquals(binding, store.load().single().iroh)
+        }
+    }
+
+    @Test fun samePolicySyncedNodesSurviveEncryptedReload() {
+        for (policy in IrohRelayPolicy.entries) {
+            val preferences = IrohMemoryPreferences()
+            val encryption = IrohJvmEncryption()
+            val store = PairedDeviceStore(preferences, encryption)
+            val binding = IrohDeviceBinding(endpoint, 25443, listOf("https://old.example.com/"), policy)
+            val row = record(binding)
+            store.upsert(row)
+            val nodes = listOf("https://new.example.com/")
+            store.update(row.key) { it.copy(iroh = it.iroh?.withSyncedRelays(nodes, policy.wireName)) }
+            val loaded = PairedDeviceStore(preferences, encryption).load().single()
+            assertEquals(binding.copy(relayUrls = nodes), loaded.iroh)
+            assertEquals(row.key, loaded.key)
+            assertEquals(row.deviceToken, loaded.deviceToken)
+            store.update(row.key) { it.copy(iroh = it.iroh?.withSyncedRelays(emptyList(), "mixed")) }
+            assertEquals(loaded.iroh, PairedDeviceStore(preferences, encryption).load().single().iroh)
+        }
+    }
+
+    @Test fun rejectedSyncedNodeWriteDoesNotReplaceSavedBindingOrCredentials() {
+        val preferences = IrohMemoryPreferences()
+        val encryption = IrohJvmEncryption()
+        val store = PairedDeviceStore(preferences, encryption)
+        val binding = IrohDeviceBinding(endpoint, 25443, listOf("https://old.example.com/"), IrohRelayPolicy.CUSTOM_ONLY)
+        val row = record(binding)
+        store.upsert(row)
+        val savedPayload = preferences.strings.toMap()
+        preferences.rejectWrites = true
+        assertThrows(CredentialStorageUnavailable::class.java) {
+            store.update(row.key) { it.copy(iroh = it.iroh?.withSyncedRelays(listOf("https://new.example.com/"), "custom-only")) }
+        }
+        assertEquals(savedPayload, preferences.strings)
+        preferences.rejectWrites = false
+        val loaded = PairedDeviceStore(preferences, encryption).load().single()
+        assertEquals(binding, loaded.iroh)
+        assertEquals(row.deviceToken, loaded.deviceToken)
+    }
+
+    @Test fun persistedStrictBindingsRejectDefaultInfrastructureWithoutDroppingSavedRows() {
+        val store = PairedDeviceStore(IrohMemoryPreferences(), IrohJvmEncryption())
+        val valid = IrohDeviceBinding(endpoint, 25443, listOf("https://relay.example.com/"), IrohRelayPolicy.CUSTOM_ONLY)
+        store.upsert(record(valid))
+        for (policy in IrohRelayPolicy.entries) {
+            for (host in listOf("relay.saya.work", "iroh.link", "a.iroh.link", "n0.computer", "a.n0.computer",
+                "iroh.network", "a.iroh.network")) {
+                val invalid = valid.copy(relayUrls = listOf("https://$host./"), relayPolicy = policy)
+                assertFalse(invalid.isValid())
+                assertThrows(IllegalArgumentException::class.java) { store.upsert(record(invalid)) }
+                assertEquals(valid, store.load().single().iroh)
+            }
+        }
+    }
+
+    @Test fun encryptedReloadFailsClosedForInvalidStrictMetadata() {
+        val preferences = IrohMemoryPreferences()
+        val encryption = IrohJvmEncryption()
+        val store = PairedDeviceStore(preferences, encryption)
+        val valid = IrohDeviceBinding(endpoint, 25443, listOf("https://relay.example.com/"), IrohRelayPolicy.CUSTOM_ONLY)
+        store.upsert(record(valid))
+        val text = encryption.decrypt(preferences.strings.getValue("payload"), preferences.strings.getValue("iv"), "dsh_mobile_devices_v1")
+        for (mutation in listOf<(org.json.JSONObject) -> Unit>(
+            { it.put("relay", org.json.JSONArray().put("https://relay.saya.work./")) },
+            { it.put("relay", org.json.JSONArray()) },
+            { it.remove("relay") },
+            { it.put("relayPolicy", "mixed") },
+        )) {
+            val rows = org.json.JSONArray(text)
+            mutation(rows.getJSONObject(0).getJSONObject("iroh"))
+            val encrypted = encryption.encrypt(rows.toString(), "dsh_mobile_devices_v1", false)
+            preferences.write(mapOf("payload" to encrypted.payload, "iv" to encrypted.iv), emptyMap())
+            assertEquals(CredentialRead.Unreadable, PairedDeviceStore(preferences, encryption).read())
+            assertEquals(encrypted.payload, preferences.strings["payload"])
+        }
     }
 
     @Test fun legacyRecordsWithoutBindingKeepTheirKeyAndStayReadable() {

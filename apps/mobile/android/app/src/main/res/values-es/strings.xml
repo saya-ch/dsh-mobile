@@ -118,6 +118,8 @@
     <string name="background_notifications_connecting_text">Abre DSH para reintentar o gestionar los recordatorios</string>
     <string name="background_notifications_done_title">Tarea finalizada</string>
     <string name="background_notifications_done_body">Tu tarea de DSH ha finalizado</string>
+    <string name="background_notifications_prompt_title">La tarea espera respuesta</string>
+    <string name="background_notifications_prompt_body">Tu tarea de DSH necesita una respuesta</string>
     <string name="task_notifications_enabled">Notificaciones de tareas activadas.</string>
     <string name="task_notifications_denied">Las notificaciones de tareas siguen desactivadas. Puedes volver a intentarlo desde los ajustes Generales de DSH.</string>
     <string name="paired_devices_title">Computadoras emparejadas</string>
@@ -306,6 +308,12 @@
     <string name="widget_task_notice_done_title">Tarea finalizada</string>
     <string name="widget_task_notice_failed_title">La tarea falló</string>
     <string name="widget_task_notice_cancelled_title">Tarea cancelada</string>
+    <string name="widget_task_notice_failed_body">Tu tarea de DSH falló</string>
+    <string name="widget_task_notice_cancelled_body">Tu tarea de DSH fue cancelada</string>
+    <string name="task_reminder_privacy_title">Recordatorios de tareas genéricos</string>
+    <string name="task_reminder_privacy_on">Activados</string>
+    <string name="task_reminder_privacy_off">Desactivados</string>
+    <string name="task_reminder_privacy_description">Muestra solo texto genérico en los recordatorios de tareas, sin títulos de sesión ni extractos de respuesta. La isla de tareas y los widgets siguen funcionando.</string>
     <string name="task_island_title">Isla de tareas</string>
     <string name="task_island_on">Activada</string>
     <string name="task_island_off">Desactivada</string>

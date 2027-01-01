@@ -4,7 +4,7 @@
 
 This document describes the Windows client internals for maintainers and follow-up work. Features, build commands, requirements and release status are in [README.en.md](README.en.md).
 
-> Status: the client is merged into `main` and published on its own `windows-v*` track (currently `0.1.10`). See "Requirements" in the README for the support envelope.
+> Status: the client is merged into `main` and published on its own `windows-v*` track (currently `0.1.12`). See "Requirements" in the README for the support envelope.
 
 ## Component responsibilities
 
@@ -24,6 +24,7 @@ This document describes the Windows client internals for maintainers and follow-
 | `ConnectionDiagnosis.cs` | Classifies connection failures (credential, protocol version, missing WebView2, CA mismatch, DNS, HTTP 426/429/5xx) and owns their user-facing text |
 | `WebView2Availability.cs` | Probes the WebView2 Evergreen Runtime before startup and reports the install link and x64 hint instead of waiting out an initialization timeout |
 | `UpdateCheck.cs` | Paginated `windows-v*` release fetching, prerelease gating, HTTPS/origin validation, and installer/checksum asset selection |
+| `UpdateCheckSession.cs` | Window-scoped update state. A manual check supersedes startup checks. Closing the window discards late results. The release page stays available even when the installer or checksum is missing |
 | `UpdateInstaller.cs` | The update path: download the installer (whole-transfer and per-read deadlines plus cancellation), compare SHA-256, start the Inno Setup silent upgrade; a failed comparison never installs |
 | `CrashGuard.cs` / `RelativeTime.cs` | Last-resort handling for unhandled exceptions; "19 minutes ago" style timestamps on device cards |
 | `CrashReporting.cs` | Anonymous crash reporting: configures the SDK to send only an error's stack, strips identity and paths before sending, and is the reporting exit `CrashGuard` calls; `AppSettings.CrashReportingEnabled` and `DSH_MOBILE_SENTRY_DISABLE` control it |

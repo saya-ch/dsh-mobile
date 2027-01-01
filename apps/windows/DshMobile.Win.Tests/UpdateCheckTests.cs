@@ -24,6 +24,10 @@ public class UpdateCheckTests
     [InlineData("v0.8.13")]           // plugin tag, not a client release
     [InlineData("windows-0.1.0")]     // missing the v
     [InlineData("windows-v")]         // empty version
+    [InlineData("windows-v1.2.bad")]
+    [InlineData("windows-v1..2")]
+    [InlineData("windows-v1.2.3-")]
+    [InlineData("windows-v999999999999.0.0")]
     [InlineData("")]
     [InlineData(null)]
     public void IgnoresTagsThatAreNotClientReleases(string? tag)
@@ -215,11 +219,39 @@ public class UpdateCheckTests
     [InlineData(null, null)]
     public void ParsesNextPageLinkSafely(string? header, string? expected)
     {
-        Assert.Equal(expected, UpdateCheck.ParseNextPageUrl(header));
+        UpdateCheck.TryGetNextPage(header, out var nextUrl);
+        Assert.Equal(expected, nextUrl);
     }
 
-    [Fact]
-    public async Task FetchLatestAsyncPaginatesAndStopsOnceQualifyingReleaseIsFound()
+    [Theory]
+    [InlineData("https://evil.example/releases?page=2")]
+    [InlineData("https://api.github.com/repos/other/repo/releases?page=2")]
+    [InlineData("http://api.github.com/repos/saya-ch/dsh-mobile/releases?page=2")]
+    public async Task RejectedNextPageCannotReportUpToDate(string url)
+    {
+        var requests = 0;
+        using var client = new HttpClient(new StubHandler((_, _) =>
+        {
+            requests++;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""[{"tag_name":"windows-v0.1.9"}]"""),
+            };
+            response.Headers.Add("Link", $"<{url}>; rel=\"next\"");
+            return Task.FromResult(response);
+        }));
+        var result = await UpdateCheck.FetchLatestAsync(client, "0.1.9", CancellationToken.None);
+        Assert.Equal(1, requests);
+        Assert.Equal(UpdateCheckStatus.InvalidPayload, result.Status);
+    }
+
+    [Theory]
+    [InlineData("v0.9.99")]
+    [InlineData("windows-v0.1.9")]
+    [InlineData("windows-v0.1.8")]
+    [InlineData("windows-v9.0.bad")]
+    [InlineData("windows-v0.2.0-alpha")]
+    public async Task FetchLatestAsyncPaginatesAndStopsOnceQualifyingReleaseIsFound(string firstTag)
     {
         var requests = new List<string>();
         using var client = new HttpClient(new StubHandler((request, _) =>
@@ -230,7 +262,7 @@ public class UpdateCheckTests
             {
                 var response = new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""[{ "tag_name": "v0.9.99", "draft": false, "prerelease": false, "assets": [] }]""", Encoding.UTF8),
+                    Content = new StringContent($$"""[{ "tag_name": "{{firstTag}}", "draft": false, "prerelease": false, "assets": [] }]""", Encoding.UTF8),
                 };
                 response.Headers.Add("Link", "<https://api.github.com/repos/saya-ch/dsh-mobile/releases?per_page=100&page=2>; rel=\"next\"");
                 return Task.FromResult(response);
@@ -255,6 +287,27 @@ public class UpdateCheckTests
         Assert.Equal("windows-v0.1.10", result.Release!.Tag);
         Assert.Equal("https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.10", result.Release.ReleasePageUrl);
         Assert.Equal(2, requests.Count);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task ReportsUpToDateOnlyAfterTheLastPage(int limit, bool complete)
+    {
+        var requests = 0;
+        using var client = new HttpClient(new StubHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""[{"tag_name":"windows-v0.1.9"}]"""),
+            };
+            if (++requests == 1) response.Headers.Add("Link", $"<{UpdateCheck.ReleasesApi}&page=2>; rel=\"next\"");
+            return Task.FromResult(response);
+        }));
+        var result = await UpdateCheck.FetchLatestAsync(client, "0.1.9", CancellationToken.None, maxPages: limit);
+        Assert.Equal(limit, requests);
+        Assert.Equal(complete ? UpdateCheckStatus.UpToDate : UpdateCheckStatus.Incomplete, result.Status);
+        Assert.Null(result.Release);
     }
 
     [Fact]

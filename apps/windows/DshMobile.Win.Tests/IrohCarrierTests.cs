@@ -1,3 +1,4 @@
+using System.IO;
 using Xunit;
 
 namespace DshMobile.Win.Tests;
@@ -46,9 +47,42 @@ public class IrohCarrierTests
     [Fact]
     public void SidecarSupportsRelay_PinnedBuildCanTakeARelay()
     {
-        // The pinned 0.1.0-alpha.3 sidecar accepts --relay-url.
-        Assert.Equal("0.1.0-alpha.3", SidecarProvisioner.Version);
+        // The pinned 0.1.0-alpha.5 sidecar accepts --relay-url.
+        Assert.Equal("0.1.0-alpha.5", SidecarProvisioner.Version);
         Assert.True(IrohCarrier.SidecarSupportsRelay);
+    }
+
+    [Theory]
+    [InlineData("custom-only", "123456")]
+    [InlineData("relay-only", null)]
+    public void PhoneSimArguments_EnforcesStrictPolicyForPairAndReconnect(string policy, string? code)
+    {
+        var device = new SavedDevice { RelayUrls = ["https://relay.example.com/"], RelayPolicy = policy };
+        foreach (var version in new[] { "0.1.0-alpha.3", "0.1.0-alpha.4" })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                IrohCarrier.PhoneSimArguments(device, code, "identity", version));
+            Assert.Contains("--relay-policy", error.Message);
+        }
+        var args = IrohCarrier.PhoneSimArguments(device, code, "identity", "0.1.0-alpha.5");
+        Assert.Equal("phone-sim", args[0]);
+        Assert.Equal(new[] { "--relay-url", device.RelayUrls[0], "--relay-policy", policy }, args.TakeLast(4));
+        Assert.Equal(code is not null, args.Contains("--code"));
+        device.RelayUrls = [];
+        Assert.Throws<FormatException>(() => IrohCarrier.PhoneSimArguments(device, code, "identity", "0.1.0-alpha.5"));
+    }
+
+    [Fact]
+    public void PhoneSimArguments_DefaultPolicyKeepsLegacyArguments()
+    {
+        var device = new SavedDevice();
+        var args = IrohCarrier.PhoneSimArguments(device, null, "identity", SidecarProvisioner.Version);
+        Assert.DoesNotContain("--relay-policy", args);
+        Assert.DoesNotContain("--relay-url", args);
+        device.RelayUrls = ["https://relay.example.com/"];
+        args = IrohCarrier.PhoneSimArguments(device, null, "identity", SidecarProvisioner.Version);
+        Assert.DoesNotContain("--relay-policy", args);
+        Assert.Equal(new[] { "--relay-url", device.RelayUrls[0] }, args.TakeLast(2));
     }
 
     [Fact]
@@ -59,5 +93,26 @@ public class IrohCarrierTests
         Assert.True(IrohCarrier.SidecarSupportsRelayVersion("0.1.0"));
         Assert.False(IrohCarrier.SidecarSupportsRelayVersion("0.1.0-alpha.2"));
         Assert.False(IrohCarrier.SidecarSupportsRelayVersion("0.0.9"));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("0.1.0-alpha.3", false)]
+    [InlineData("0.1.0-alpha.4", false)]
+    [InlineData("0.1.0-alpha.5", true)]
+    [InlineData("0.1.0", true)]
+    public void SidecarSupportsNetworkChange_GatesOnAlpha5(string? version, bool expected)
+    {
+        Assert.Equal(expected, IrohCarrier.SidecarSupportsNetworkChange(version));
+    }
+
+    [Fact]
+    public void WriteNetworkChange_FlushesExactUtf8Line()
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new StreamWriter(buffer);
+        IrohCarrier.WriteNetworkChange(writer);
+        Assert.Equal("{\"version\":1,\"type\":\"network-change\"}\n"u8.ToArray(), buffer.ToArray());
     }
 }

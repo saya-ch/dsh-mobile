@@ -610,6 +610,9 @@ Make sure the gateway is running on the computer and paste that computer's curre
     <value>Connection timed out. Make sure the gateway on the computer is running and reachable, then retry.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>This pairing requires a strict relay policy (--relay-policy). Update the client and use iroh component version {0} or later.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>The current iroh component version does not support custom relays (--relay-url).
 
@@ -983,7 +986,7 @@ Details: {0}</value>
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>Version {0} has no SHA-256 checksum file, so the package's integrity cannot be confirmed; installation was cancelled. Download it manually: {1}</value>
+    <value>Version {0} has no SHA-256 checksum file, so the installer cannot be verified. Download it manually: {1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

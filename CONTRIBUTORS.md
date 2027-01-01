@@ -4,6 +4,18 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## Android 0.8.19 贡献 / Contributions in Android 0.8.19
+
+感谢 [@pufpaf415-coder](https://github.com/pufpaf415-coder) 在 [#629](https://github.com/saya-ch/dsh-mobile/issues/629) 报告后台任务提醒重复通知并提出通用任务提醒文本隐私选项。
+
+Thanks to [@pufpaf415-coder](https://github.com/pufpaf415-coder) for reporting duplicate background task completion reminders and suggesting the generic task reminder privacy option in [#629](https://github.com/saya-ch/dsh-mobile/issues/629).
+
+## 0.9.25 贡献 / Contributions in 0.9.25
+
+感谢 [@leopold7](https://github.com/leopold7) 在 [#637](https://github.com/saya-ch/dsh-mobile/issues/637) 提议桌面端「设置 → 移动访问」入口与侧栏快捷方式隐藏开关。
+
+Thanks to [@leopold7](https://github.com/leopold7) for proposing desktop Settings → Mobile access and the sidebar shortcut toggle in [#637](https://github.com/saya-ch/dsh-mobile/issues/637).
+
 ## 0.9.23 贡献 / Contributions in 0.9.23
 
 感谢 [@owenzhao](https://github.com/owenzhao) 在 [#617](https://github.com/saya-ch/dsh-mobile/issues/617) 与 [#619](https://github.com/saya-ch/dsh-mobile/pull/619) 提议并实现默认关闭的对话标签按轮次跳转菜单，感谢 [@chintoleung](https://github.com/chintoleung) 在 [#621](https://github.com/saya-ch/dsh-mobile/pull/621)、[#622](https://github.com/saya-ch/dsh-mobile/pull/622)、[#623](https://github.com/saya-ch/dsh-mobile/pull/623) 和 [#624](https://github.com/saya-ch/dsh-mobile/pull/624) 修复常规设置卸载回滚、文档预览代码查看器依赖、已回答问题的推送准入与提交前预检。

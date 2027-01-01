@@ -51,7 +51,7 @@ internal enum ConnectionFailureKind
     Timeout,
     /// <summary>iroh discovery could not find or reach the computer.</summary>
     IrohDiscovery,
-    /// <summary>An installed iroh sidecar predates custom relay selection (--relay-url).</summary>
+    /// <summary>The pinned iroh sidecar lacks the required relay option.</summary>
     IrohRelayUnsupported,
     /// <summary>The iroh sidecar download or integrity verification failed.</summary>
     SidecarDownloadFailed,
@@ -152,8 +152,8 @@ internal static class ConnectionDiagnosis
         return tokens.Any(token => message.Contains(token, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static readonly Regex Http401Pattern = new(
-        @"(?:HTTP(?:/\d(?:\.\d)?)?\s+|\bstatus[:\s]+|\bcode[:\s]+)401\b",
+    private static readonly Regex HttpAuthRejectionPattern = new(
+        @"(?:HTTP(?:/\d(?:\.\d)?)?\s+|\bstatus[:\s]+|\bcode[:\s]+)(?:401|403)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>Credential expiry/revocation, as reported by the gateway or the sidecar.</summary>
@@ -164,7 +164,7 @@ internal static class ConnectionDiagnosis
              message.Contains("device_expired", StringComparison.Ordinal) ||
              message.Contains("device_revoked", StringComparison.Ordinal) ||
              message.Contains("device credential", StringComparison.OrdinalIgnoreCase) ||
-             Http401Pattern.IsMatch(message)))
+             HttpAuthRejectionPattern.IsMatch(message)))
             return true;
         return !string.IsNullOrEmpty(diagnostics) &&
                (diagnostics.Contains("did not acknowledge", StringComparison.OrdinalIgnoreCase) ||
@@ -237,14 +237,18 @@ internal static class ConnectionDiagnosis
         var id = target.Hostname;
 
         if (IsIrohRelayUnsupported(message))
-            return new ConnectionFailure(ConnectionFailureKind.IrohRelayUnsupported,
-                Strings.Get("Diagnosis_IrohRelayUnsupported"), false);
+        {
+            var hint = message.Contains("--relay-policy", StringComparison.Ordinal)
+                ? string.Format(Strings.Get("Diagnosis_IrohRelayPolicyUnsupported"), IrohCarrier.RelayPolicyCapableVersion)
+                : Strings.Get("Diagnosis_IrohRelayUnsupported");
+            return new ConnectionFailure(ConnectionFailureKind.IrohRelayUnsupported, hint, false);
+        }
 
         if (IsSidecarDownloadFailure(message))
             return new ConnectionFailure(ConnectionFailureKind.SidecarDownloadFailed,
                 Strings.Get("Diagnosis_SidecarDownloadFailed"), false);
 
-        if (IsCredentialFailure(message, diagnostics))
+        if (error is GatewayAuth.ProbeRejectedException || IsCredentialFailure(message, diagnostics))
             return new ConnectionFailure(ConnectionFailureKind.CredentialExpired,
                 Strings.Diagnosis_CredentialExpired, true);
 

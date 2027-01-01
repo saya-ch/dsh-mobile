@@ -24,6 +24,7 @@ import { copyFile, lstat, readFile, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { parseControlFile, parseGatewayConfig, type PluginConfig, type ResolvedGatewayConfig } from './config.js'
 import { collectConnectionDiagnostics, hasCompetingRemoteChannelBoot } from './diagnostics.js'
 import { MacFileAccessProbe, openMacFullDiskAccessSettings } from './macos-file-access.js'
@@ -57,7 +58,7 @@ import { BlockedUpgradePathLog, WebSocketPathStore } from './websocket-paths.js'
 import { FunnelController, funnelExecutable } from './funnel.js'
 import { IrohComponentManager, type IrohComponentStatus } from './iroh-component.js'
 import { IrohController } from './iroh.js'
-import { irohRelayConfiguration, irohSidecarSupportsRelay, JsonIrohRelayStore, parseIrohRelaySettings, type IrohRelayConfiguration } from './iroh-relay-config.js'
+import { irohRelayConfiguration, sameIrohRelaySettings, irohRelayChangeRequiresRePair, irohSidecarSupportsPolicy, irohSidecarSupportsRelay, JsonIrohRelayStore, parseIrohRelaySettings, type IrohRelayConfiguration } from './iroh-relay-config.js'
 import { ensureIrohTls, irohGatewayConfig, irohTlsPaths } from './iroh-tls.js'
 import { CpolarController } from './cpolar.js'
 import { CpolarComponentManager, type CpolarComponentStatus } from './cpolar-component.js'
@@ -814,6 +815,8 @@ function remoteControlPayload(
         component: irohComponent,
         configuration: irohRelayConfiguration,
         ...(('relay' in providerStatuses.iroh) ? { relay: (providerStatuses.iroh as { relay?: unknown }).relay } : {}),
+        ...(('paths' in providerStatuses.iroh) ? { paths: providerStatuses.iroh.paths } : {}),
+        ...(('relayProbes' in providerStatuses.iroh) ? { relayProbes: providerStatuses.iroh.relayProbes } : {}),
         ...(('path' in providerStatuses.iroh) ? { path: (providerStatuses.iroh as { path?: unknown }).path } : {}),
       },
     },
@@ -2229,7 +2232,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
-      () => irohRelayStore.get().urls,
+      () => irohController.status().relay?.urls ?? [],
+      () => irohController.status().relay?.policy ?? 'mixed',
     )
     registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
@@ -2297,7 +2301,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const originStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'origin', 'control.json'), false, logger)
   const irohStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'iroh', 'control.json'), false, logger)
   const irohRelayStore = new JsonIrohRelayStore(join(remoteDirectory, 'iroh', 'relay.json'), template.irohRelay, (message, ...args) => { logger.warn(message, ...args) })
-  await irohRelayStore.load()
+  try {
+    await irohRelayStore.load()
+  } catch (error) {
+    logger.warn('iroh relay state invalid; iroh will fail closed until repaired: %s', failureText(error))
+  }
   const caddyController = new CaddyController({
     store: createVolatileRemoteControlStore(),
     component: caddyComponent,
@@ -2423,7 +2431,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     originConfig.status(),
     caddyComponent.status(),
     irohComponent.status(),
-    irohRelayConfiguration(irohRelayStore.get(), irohComponent.status().version),
+    irohRelayConfiguration(irohRelayStore.readForUi(), irohComponent.status().version, irohRelayStore.isInvalid()),
   ), originMode: originController.mode(), caddyConfiguration: caddyConfig.status(), caddyState: caddyController.status(),
   ...(macFileAccess.applicable ? { macosHost: true, macFileAccess: macFileAccess.status() } : {}) })
   const lanPayload = (): Record<string, unknown> => ({
@@ -3260,21 +3268,44 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/relay`) {
           const body = await readJsonObject(request, 4096)
+          const { confirmRePair, ...relayBody } = body
+          if (confirmRePair !== undefined && typeof confirmRePair !== 'boolean') throw new HttpError(400, 'iroh_relay_invalid')
           let settings
           try {
-            settings = parseIrohRelaySettings(body)
+            settings = parseIrohRelaySettings(relayBody)
           } catch {
             throw new HttpError(400, 'iroh_relay_invalid')
           }
           // A sidecar older than the first --relay-url release would ignore the
           // argument and silently keep using n0, so the choice is refused with a
           // clear reason instead of pretending the relay is in effect.
-          if (settings.urls.length > 0 && !irohSidecarSupportsRelay(irohComponent.status().version)) {
+          if ((settings.policy && settings.policy !== 'mixed' && !irohSidecarSupportsPolicy(irohComponent.status().version))
+            || (settings.urls.length > 0 && !irohSidecarSupportsRelay(irohComponent.status().version))) {
             throw new HttpError(409, 'iroh_relay_sidecar_required')
           }
           await remoteProviders.mutate(async () => {
+            const wasInvalid = irohRelayStore.isInvalid()
+            const current = wasInvalid ? undefined : irohRelayStore.get()
+            if (current !== undefined) {
+              if (irohRelayChangeRequiresRePair(current, settings) && confirmRePair !== true) {
+                throw new HttpError(409, 'iroh_relay_repair_required')
+              }
+              if (sameIrohRelaySettings(current, settings)) return
+            }
             await irohRelayStore.save(settings)
-            if (remoteControllers.iroh.status().enabled) await remoteControllers.iroh.reconnect()
+            if (remoteControllers.iroh.status().enabled) {
+              try { await remoteControllers.iroh.reconnect() } catch (error) {
+                // Do not leave a failed new selection as the saved route for every device,
+                // unless the previous file was invalid and must not be written back.
+                if (current !== undefined) {
+                  await irohRelayStore.save(current)
+                  try { await remoteControllers.iroh.reconnect() } catch (restoreError) {
+                    logger.warn('iroh previous relay recovery failed: %s', failureText(restoreError))
+                  }
+                }
+                throw error
+              }
+            }
           })
           sendJson(response, 200, remotePayload(), false)
           return
@@ -3581,6 +3612,49 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }
     let disposeMobileCommand: (() => void) | undefined
     let disposePushRuntimeInjection: (() => void | Promise<void>) | undefined
+    let networkWatchTimer: ReturnType<typeof setInterval> | undefined
+    let lastNetworkFingerprint: string | undefined
+    const readNetworkFingerprint = (): string | undefined => {
+      try {
+        const interfaces = networkInterfaces()
+        const entries: string[] = []
+        for (const [ifName, addresses] of Object.entries(interfaces)) {
+          if (addresses === undefined) continue
+          for (const info of addresses) {
+            if (info.internal) continue
+            if (info.family !== 'IPv4' && info.family !== 'IPv6') continue
+            entries.push(`${ifName}:${info.family}:${info.address}`)
+          }
+        }
+        entries.sort()
+        return entries.join('\n')
+      } catch {
+        return undefined
+      }
+    }
+    const stopNetworkWatch = (): void => {
+      if (networkWatchTimer !== undefined) {
+        clearInterval(networkWatchTimer)
+        networkWatchTimer = undefined
+      }
+    }
+    const startNetworkWatch = (): void => {
+      if (networkWatchTimer !== undefined || adminDisposed) return
+      lastNetworkFingerprint = readNetworkFingerprint()
+      const timer = setInterval(() => {
+        if (adminDisposed) { stopNetworkWatch(); return }
+        const next = readNetworkFingerprint()
+        if (next === undefined) return
+        if (lastNetworkFingerprint !== undefined && next !== lastNetworkFingerprint) {
+          lastNetworkFingerprint = next
+          void irohController.notifyNetworkChange().catch(() => undefined)
+          return
+        }
+        lastNetworkFingerprint = next
+      }, 8_000)
+      timer.unref?.()
+      networkWatchTimer = timer
+    }
     const takeMobileCommandDispose = (): (() => void) | undefined => {
       const dispose = disposeMobileCommand
       disposeMobileCommand = undefined
@@ -3594,6 +3668,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     let closePublishedPromise: Promise<void> | undefined
     const closePublishedResources = (): Promise<void> => {
       closePublishedPromise ??= settleCleanupSteps([
+        stopNetworkWatch,
         drainRemoteWork,
         () => releaseManager.dispose(),
         () => lanConfigurationWork,
@@ -3617,6 +3692,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     let cleanupPromise: Promise<void> | undefined
     const cleanupAll = (): Promise<void> => {
       cleanupPromise ??= settleCleanupSteps([
+        stopNetworkWatch,
         stopAdmin,
         () => closePublishedResources(),
         () => takeMobileCommandDispose()?.(),
@@ -3735,6 +3811,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         await cleanupAll()
         return () => undefined
       }
+      startNetworkWatch()
       startupCompleteGate.resolve()
       // Broadcast discovery degrades silently when its UDP port cannot be bound, which
       // otherwise leaves "the phone cannot find this computer" with no visible cause.
