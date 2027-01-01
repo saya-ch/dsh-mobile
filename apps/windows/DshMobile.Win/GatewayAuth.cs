@@ -19,9 +19,11 @@ internal sealed record NativeSession(
     string DeviceId = "",
     string DeviceToken = "",
     long DeviceExpiresAt = 0,
-    string[]? IrohRelayUrls = null);
+    string[]? IrohRelayUrls = null,
+    string? IrohRelayPolicy = null);
 
-internal sealed record ProbeResult(string InstanceId, string[]? IrohRelayUrls = null);
+internal sealed record ProbeResult(
+    string InstanceId, string[]? IrohRelayUrls = null, string? IrohRelayPolicy = null);
 
 /// <summary>
 /// Completes the second, independent authorization layer over the TLS carrier.
@@ -125,6 +127,17 @@ internal static class GatewayAuth
             ?? throw new InvalidOperationException(
                 string.Format(Strings.Pairing_HostUnresolved, device.Hostname));
         var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 20);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        }
+        catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException or NotSupportedException)
+        {
+            // Fall back to default OS keep-alive timers when per-socket tuning is unsupported.
+        }
         await socket.ConnectAsync(address, device.LocalPort, token);
         var network = new NetworkStream(socket, ownsSocket: true);
         var ssl = new SslStream(network, leaveInnerStreamOpen: false);
@@ -168,6 +181,23 @@ internal static class GatewayAuth
         return ParseHttpResponse(raw, device.InstanceId, requireDeviceCredential);
     }
 
+    internal static string BuildPostRequestHead(SavedDevice device, string path, int contentLength)
+    {
+        var isIroh = device.Channel == "iroh";
+        return $"POST {path} HTTP/1.1\r\n" +
+               $"Host: {(isIroh ? $"{device.Hostname}:{device.LocalPort}"
+                   : UrlPairing.HostHeader(device.Hostname, device.LocalPort))}\r\n" +
+               "Content-Type: application/json\r\n" +
+               $"Origin: {device.Origin}\r\n" +
+               "Sec-Fetch-Site: same-origin\r\n" +
+               "X-DSH-Mobile-Capabilities: installation-id\r\n" +
+               "X-DSH-Mobile-Iroh-Relay: 1\r\n" +
+               "X-DSH-Mobile-Iroh-Relay-Policy: 1\r\n" +
+               "Accept: application/json\r\n" +
+               $"Content-Length: {contentLength}\r\n" +
+               "Connection: close\r\n\r\n";
+    }
+
     /// <summary>POST to the gateway and return the raw response, without interpreting it.</summary>
     private static async Task<byte[]> PostForResponseAsync(
         SavedDevice device, string path, string payload, TimeSpan timeout, CancellationToken ct)
@@ -178,17 +208,7 @@ internal static class GatewayAuth
 
         var body = Encoding.UTF8.GetBytes(payload);
         var isIroh = device.Channel == "iroh";
-        var head = $"POST {path} HTTP/1.1\r\n" +
-                   $"Host: {(isIroh ? $"{device.Hostname}:{device.LocalPort}"
-                       : UrlPairing.HostHeader(device.Hostname, device.LocalPort))}\r\n" +
-                   "Content-Type: application/json\r\n" +
-                   $"Origin: {device.Origin}\r\n" +
-                   "Sec-Fetch-Site: same-origin\r\n" +
-                   "X-DSH-Mobile-Capabilities: installation-id\r\n" +
-                   "X-DSH-Mobile-Iroh-Relay: 1\r\n" +
-                   "Accept: application/json\r\n" +
-                   $"Content-Length: {body.Length}\r\n" +
-                   "Connection: close\r\n\r\n";
+        var head = BuildPostRequestHead(device, path, body.Length);
 
         using var ssl = isIroh
             ? await ConnectLoopbackAsync(device, token)
@@ -275,13 +295,16 @@ internal static class GatewayAuth
             || !root.TryGetProperty("instanceId", out var instanceId)
             || instanceId.ValueKind != JsonValueKind.String)
             throw new InvalidOperationException("invalid probe response");
-        return new ProbeResult(instanceId.GetString() ?? string.Empty, ParseOptionalIrohRelay(root));
+        var relays = ParseOptionalIrohRelay(root);
+        return new ProbeResult(instanceId.GetString() ?? string.Empty, relays,
+            ParseOptionalIrohRelayPolicy(root, relays));
     }
 
     private static string[]? ParseOptionalIrohRelay(JsonElement root)
     {
         if (!root.TryGetProperty("irohRelay", out var element)) return null;
-        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() > PairingDescriptor.MaxRelayUrls)
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() > PairingDescriptor.MaxRelayUrls ||
+            root.EnumerateObject().Count(p => p.Name == "irohRelay") != 1)
             throw new InvalidOperationException("invalid irohRelay field");
         var raw = new string[element.GetArrayLength()];
         var index = 0;
@@ -304,6 +327,27 @@ internal static class GatewayAuth
         if (!raw.SequenceEqual(normalized))
             throw new InvalidOperationException("invalid irohRelay field");
         return normalized;
+    }
+
+    private static string? ParseOptionalIrohRelayPolicy(JsonElement root, string[]? relays)
+    {
+        if (!root.TryGetProperty("irohRelayPolicy", out var element)) return null;
+        if (element.ValueKind != JsonValueKind.String || relays is null ||
+            root.EnumerateObject().Count(p => p.Name == "irohRelayPolicy") != 1)
+            throw new InvalidOperationException("invalid irohRelayPolicy field");
+        var policy = element.GetString();
+        if (policy == "mixed") return policy;
+        try
+        {
+            if (policy is not ("custom-only" or "relay-only"))
+                throw new FormatException("unknown relay policy");
+            PairingDescriptor.ValidateRelayPolicy(policy, relays);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException("invalid irohRelayPolicy field", ex);
+        }
+        return policy;
     }
 
     /// <summary>The iroh loopback proxy forwards raw TLS bytes; connect to 127.0.0.1 only.</summary>
@@ -503,7 +547,8 @@ internal static class GatewayAuth
 
     /// <summary>
     /// Matches parseNativeSessionResponse in NativeAuthClient.kt: exact field set,
-    /// optional installationId and irohRelay, and device credentials required only for native-pair.
+    /// optional installationId, irohRelay and irohRelayPolicy; device credentials
+    /// are required only for native-pair. Legacy relay replies omit the policy.
     /// </summary>
     internal static NativeSession ParseSession(string payload, string expectedInstanceId, bool requireDeviceCredential)
     {
@@ -516,11 +561,11 @@ internal static class GatewayAuth
         };
         if (requireDeviceCredential) { required.Add("deviceToken"); required.Add("deviceExpiresAt"); }
         var names = root.EnumerateObject().Select(p => p.Name)
-            .Where(n => n is not ("installationId" or "irohRelay")).OrderBy(n => n).ToArray();
+            .Where(n => n is not ("installationId" or "irohRelay" or "irohRelayPolicy")).OrderBy(n => n).ToArray();
         if (!names.SequenceEqual(required.OrderBy(n => n)))
             throw new InvalidOperationException("unexpected auth response fields");
         if (root.GetProperty("instanceId").GetString() != expectedInstanceId)
-            throw new InvalidOperationException("auth instanceId mismatch");
+            throw new ProbeRejectedException("auth instanceId mismatch");
         string Str(string name)
         {
             var value = root.GetProperty(name).GetString();
@@ -531,15 +576,16 @@ internal static class GatewayAuth
         if (expires <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
             throw new InvalidOperationException("auth session already expired");
         var relays = ParseOptionalIrohRelay(root);
+        var relayPolicy = ParseOptionalIrohRelayPolicy(root, relays);
         if (!requireDeviceCredential)
             return new NativeSession(Str("sessionToken"), Str("csrfToken"), expires, Str("deviceId"),
-                IrohRelayUrls: relays);
+                IrohRelayUrls: relays, IrohRelayPolicy: relayPolicy);
 
         var deviceExpires = root.GetProperty("deviceExpiresAt").GetInt64();
         if (deviceExpires <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
             throw new InvalidOperationException("device credential already expired");
         return new NativeSession(Str("sessionToken"), Str("csrfToken"), expires,
-            Str("deviceId"), Str("deviceToken"), deviceExpires, relays);
+            Str("deviceId"), Str("deviceToken"), deviceExpires, relays, relayPolicy);
     }
 
     private static string Trim(string value) => value.Length <= 200 ? value : value[..200];

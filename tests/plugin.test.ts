@@ -152,6 +152,7 @@ async function mount(
   onRouteRegistered?: (route: WebRoute) => void,
   onRouteUnregistered?: () => void,
   onContextCreated?: (context: Context) => void,
+  beforeApply?: (directory: string) => Promise<void>,
 ): Promise<{
   context: Context; route: WebRoute; command: CommandDefinition; upstreamBase: string | undefined; directory: string;
   pushProjectionDisposer: (() => void) | undefined; pushProjectionRegistered: Promise<void>;
@@ -240,6 +241,7 @@ async function mount(
       providePushHostServices(context, projectionDisposer, () => undefined)
     }
   }
+  if (beforeApply !== undefined) await beforeApply(directory)
   await context.plugin({ Config, inject: loaderMobileInjection ? ['webServer', 'connection'] : inject, apply }, {
     listenPort: 0,
     stateFile: join(directory, 'devices.json'),
@@ -2580,6 +2582,23 @@ describe('stock DSH lifecycle', () => {
     }
   })
 
+  it('refuses destructive strict relay transitions until the operator explicitly confirms re-pairing', async () => {
+    vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
+      supported: true, installed: true, version: '0.1.0-alpha.5', downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    })
+    const mounted = await mount()
+    const post = (value: unknown) => invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify(value))
+    const a = { mode: 'custom', policy: 'relay-only', urls: ['https://a.example.com/'] }
+    expect((await post(a)).status).toBe(409)
+    expect((await post({ ...a, confirmRePair: true })).status).toBe(200)
+    expect((await post({ ...a, urls: [...a.urls, 'https://b.example.com/'] })).status).toBe(200)
+    const denied = await post({ ...a, urls: ['https://b.example.com/'] })
+    expect(denied.status).toBe(409)
+    expect(JSON.parse(denied.body)).toEqual({ error: 'iroh_relay_repair_required' })
+    expect((await post({ mode: 'default' })).status).toBe(409)
+    expect((await post({ mode: 'default', confirmRePair: true })).status).toBe(200)
+  })
+
   it('stores the official and custom iroh relays once the sidecar understands them', async () => {
     // A sidecar that understands --relay-url can carry the chosen relays.
     const componentStatus = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
@@ -2627,11 +2646,26 @@ describe('stock DSH lifecycle', () => {
       expect(enabled.status).toBe(200)
       const saved = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'default' }))
       expect(saved.status).toBe(200)
-      // The new relay only takes effect after the sidecar is restarted.
-      expect(reconnect).toHaveBeenCalledTimes(1)
+      // Saving an unchanged relay selection must not interrupt existing devices.
+      expect(reconnect).not.toHaveBeenCalled()
     } finally {
       reconnect.mockRestore()
     }
+  })
+
+  it('restores the saved relay selection when activating a changed configuration rejects', async () => {
+    vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
+      supported: true, installed: true, version: '0.1.0-alpha.5', downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    })
+    vi.spyOn(IrohController.prototype, 'status').mockReturnValue({ enabled: true, state: 'ready', relay: { mode: 'default', urls: [] } } as never)
+    const reconnect = vi.spyOn(IrohController.prototype, 'reconnect')
+      .mockRejectedValueOnce(new Error('iroh_start_failed')).mockResolvedValueOnce(undefined as never)
+    const mounted = await mount()
+    const response = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official' }))
+    expect(response.status).not.toBe(200)
+    expect(reconnect).toHaveBeenCalledTimes(2)
+    const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+    expect(JSON.parse(control.body).providers.iroh.configuration).toMatchObject({ mode: 'default', urls: [] })
   })
 
   it('reconnects an enabled iroh channel after a component update changes the sidecar version', async () => {
@@ -2693,6 +2727,58 @@ describe('stock DSH lifecycle', () => {
       statusSpy.mockRestore()
       installSpy.mockRestore()
       reconnect.mockRestore()
+    }
+  })
+
+  it('keeps the plugin usable when relay.json is corrupt while failing iroh closed until repaired', async () => {
+    const componentStatus = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
+      supported: true, installed: true, version: '0.1.0-alpha.5',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    })
+    const ensureAvailable = vi.spyOn(iroh.IrohComponentManager.prototype, 'ensureAvailable').mockResolvedValue({
+      supported: true, installed: true, version: '0.1.0-alpha.5',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: process.execPath,
+    })
+    const reconnect = vi.spyOn(IrohController.prototype, 'reconnect').mockResolvedValue(undefined as never)
+    try {
+      const mounted = await mount(
+        false, 3080, {}, () => 401, [], false, false, false, false, true,
+        undefined, undefined, undefined, undefined, undefined, undefined,
+        async directory => {
+          const relayDir = join(directory, 'remote', 'iroh')
+          await mkdir(relayDir, { recursive: true })
+          await writeFile(join(relayDir, 'relay.json'), '{"version":1,"mode":"custom","urls":["http://bad/"]}')
+        },
+      )
+      const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+      expect(control.status).toBe(200)
+      const initialProviders = JSON.parse(control.body).providers as Record<string, Record<string, unknown>>
+      expect(initialProviders.iroh?.configuration).toMatchObject({ invalid: true })
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'iroh' }))).status).toBe(200)
+      const failedEnable = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/control', JSON.stringify({ running: true, provider: 'iroh' }))
+      expect(failedEnable.status).toBe(200)
+      const failedBody = JSON.parse(failedEnable.body) as Record<string, unknown>
+      const failedProviders = failedBody.providers as Record<string, Record<string, unknown>>
+      expect(failedBody).toMatchObject({ state: 'error', errorCode: 'iroh_relay_invalid' })
+      expect(failedProviders.iroh).toMatchObject({ state: 'error' })
+      expect(failedProviders.iroh?.relay).toBeUndefined()
+      // Repairing through the authenticated local admin route restores normal relay settings.
+      const repaired = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({
+        mode: 'custom', policy: 'custom-only', urls: ['https://relay.example.com/'],
+      }))
+      expect(repaired.status).toBe(200)
+      expect(reconnect).toHaveBeenCalledTimes(1)
+      const after = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+      const providers = JSON.parse(after.body).providers as Record<string, Record<string, unknown>>
+      const afterConfig = providers.iroh?.configuration as Record<string, unknown>
+      expect(afterConfig).toMatchObject({
+        mode: 'custom', policy: 'custom-only', urls: ['https://relay.example.com/'],
+      })
+      expect(afterConfig.invalid).toBeUndefined()
+    } finally {
+      reconnect.mockRestore()
+      ensureAvailable.mockRestore()
+      componentStatus.mockRestore()
     }
   })
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile",
-  "version": "0.9.24",
+  "version": "0.9.25",
   "private": false,
   "description": "dsh-mobile（saya-ch/dsh-mobile）：DeepSeek Harness 的开源远程访问插件与 Android App，支持局域网/7 种远程通道、iPhone/iPad PWA 网页推送与 Windows 客户端。",
   "icon": "assets/brand/plugin-icon.png",

@@ -36,6 +36,8 @@ interface FixtureOptions {
   holdHandshake?: boolean
   rejectHandshake?: boolean
   handshakeTimeoutMs?: number
+  heartbeatIntervalMs?: number
+  autoPong?: boolean
   head?: Buffer
 }
 
@@ -112,11 +114,13 @@ async function fixture(options: FixtureOptions = {}) {
       options.head === undefined ? head : Buffer.concat([head, options.head]),
       new URL(request.url ?? '/', origin), 'dsh_launch=signed-host-session',
       Object.freeze({ ...defaults, ...options.limits }), options.handshakeTimeoutMs ?? 3_000,
+      ...(options.heartbeatIntervalMs === undefined ? [] : [options.heartbeatIntervalMs]),
     ).then(() => { bridgeResult.resolve(undefined) }, (error: Error) => { bridgeResult.resolve(error) })
   })
   const proxyPort = await listen(proxy)
   device = new WebSocket(`ws://127.0.0.1:${String(proxyPort)}/socket?ticket=x%2By&path=%2Fworkspace`, ['first', 'second'], {
     perMessageDeflate: options.compression ?? true,
+    ...(options.autoPong === undefined ? {} : { autoPong: options.autoPong }),
     headers: { origin: 'https://mobile.example', cookie: 'dsh_mobile=device-secret; dsh_launch=untrusted', 'sec-fetch-site': 'same-origin' },
   })
   device.on('upgrade', response => { handshakeHeaders = response.headers })
@@ -339,5 +343,43 @@ describe('optional gateway WebSocket compression bridge', () => {
     await Promise.all([hostClosed, deviceClosed])
     expect(client.destroyed).toBe(true)
     expect(await f.bridgeResult).toBeUndefined()
+  })
+
+  it('terminates a silent client after two heartbeat intervals', async () => {
+    const f = await fixture({ heartbeatIntervalMs: 50, autoPong: false })
+    expect(await f.open).toBeUndefined()
+    const upstream = await f.upstreamPeer
+    const hostClosed = closed(upstream)
+    const deviceClosed = closed(f.device)
+    const started = Date.now()
+    await Promise.all([hostClosed, deviceClosed])
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(80)
+    expect(elapsed).toBeLessThan(1_000)
+    expect(await f.bridgeResult).toBeUndefined()
+  })
+
+  it('does not time out a client while incoming reads are paused for upstream backpressure', async () => {
+    const f = await fixture({ heartbeatIntervalMs: 40, autoPong: false })
+    expect(await f.open).toBeUndefined()
+    const upstream = await f.upstreamPeer
+    const transport = f.upstreamTransport()
+    if (transport === undefined) throw new Error('Missing upstream transport')
+    const client = f.clientTransport()
+    if (client === undefined) throw new Error('Missing client transport')
+    // Keep the upstream send callback pending so the bridge pauses client reads.
+    transport.cork()
+    try {
+      f.device.send('held-for-backpressure')
+      await expect.poll(() => client.isPaused(), { interval: 5 }).toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 180))
+      expect(f.device.readyState).toBe(WebSocket.OPEN)
+      expect(upstream.readyState).toBe(WebSocket.OPEN)
+    } finally {
+      transport.uncork()
+    }
+    const [hostClose, deviceClose] = await Promise.all([closed(upstream), closed(f.device)])
+    expect(hostClose.code).toBe(1006)
+    expect(deviceClose.code).toBe(1006)
   })
 })

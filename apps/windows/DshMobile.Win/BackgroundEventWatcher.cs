@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Threading;
 
 using DshMobile.Win.Resources;
@@ -69,6 +70,9 @@ internal sealed class BackgroundEventWatcher : IDisposable
     internal event Action<string?, string?>? TaskNotified;
     internal event Action<string>? Revoked;
 
+    /// <summary>Maximum silence between SSE lines (3× the gateway 15s heartbeat).</summary>
+    internal TimeSpan HeartbeatReadTimeout { get; init; } = TimeSpan.FromSeconds(45);
+
     private readonly SavedDevice _device;
     private readonly Func<CancellationToken, Task<NativeSession>> _renewAsync;
     private readonly Action<string> _log;
@@ -92,79 +96,110 @@ internal sealed class BackgroundEventWatcher : IDisposable
     internal void Start(string sessionToken)
     {
         if (_cts is not null) return;
-        _cts = new CancellationTokenSource();
-        _loop = RunAsync(sessionToken, _cts.Token);
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        _loop = RunAsync(sessionToken, cts);
     }
 
     internal void Stop()
     {
-        try { _cts?.Cancel(); } catch { /* already stopping */ }
+        var cts = _cts;
         _cts = null;
         _loop = null;
+        try { cts?.Cancel(); } catch { /* already stopping or disposed */ }
     }
 
     public void Dispose() => Stop();
 
-    private async Task RunAsync(string sessionToken, CancellationToken ct)
+    private async Task RunAsync(string sessionToken, CancellationTokenSource cts)
     {
-        var token = sessionToken;
-        var backoff = TimeSpan.FromSeconds(5);
-        var renewed = false;
-        while (!ct.IsCancellationRequested)
+        var ct = cts.Token;
+        try
         {
-            try
+            var token = sessionToken;
+            var backoff = TimeSpan.FromSeconds(5);
+            var renewed = false;
+            while (!ct.IsCancellationRequested)
             {
-                using var ssl = await _openStreamAsync(_device, token, ct);
-                backoff = TimeSpan.FromSeconds(5);
-                renewed = false;
-                _log("background event stream opened");
-                using var reader = new StreamReader(ssl, Encoding.UTF8);
-                var parser = new SseParser();
-                while (!ct.IsCancellationRequested)
+                try
                 {
-                    var line = await reader.ReadLineAsync(ct);
-                    if (line is null) break; // server closed the stream
-                    var notification = parser.FeedLine(line);
-                    if (notification is not null) Dispatch(notification);
+                    using var ssl = await _openStreamAsync(_device, token, ct);
+                    backoff = TimeSpan.FromSeconds(5);
+                    renewed = false;
+                    _log("background event stream opened");
+                    using var reader = new StreamReader(ssl, Encoding.UTF8);
+                    var parser = new SseParser();
+                    var timedOut = false;
+                    while (!ct.IsCancellationRequested)
+                    {
+                        string? line;
+                        using (var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                        {
+                            readTimeoutCts.CancelAfter(HeartbeatReadTimeout);
+                            try
+                            {
+                                line = await reader.ReadLineAsync(readTimeoutCts.Token);
+                            }
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                            {
+                                _log($"background event stream heartbeat timed out after {HeartbeatReadTimeout.TotalSeconds:n1}s; reconnecting");
+                                timedOut = true;
+                                break;
+                            }
+                        }
+                        if (line is null) break; // server closed the stream
+                        var notification = parser.FeedLine(line);
+                        if (notification is not null) Dispatch(notification);
+                    }
+                    if (!timedOut)
+                        _log("background event stream closed by the server");
                 }
-                _log("background event stream closed by the server");
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception error)
-            {
-                if (ct.IsCancellationRequested) return;
-                if (IsTerminalRejection(error))
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    _log("background events rejected permanently: " + error.Message);
-                    Revoked?.Invoke(error.Message);
                     return;
                 }
-                if (!renewed && IsAuthRejection(error))
+                catch (Exception error)
                 {
-                    renewed = true;
-                    try
+                    if (ct.IsCancellationRequested) return;
+                    if (IsTerminalRejection(error))
                     {
-                        var session = await _renewAsync(ct);
-                        ct.ThrowIfCancellationRequested();
-                        token = session.SessionToken;
-                        _log("background events session renewed");
-                        continue;
-                    }
-                    catch (Exception renewError)
-                    {
-                        if (ct.IsCancellationRequested) return;
-                        _log("background events renew failed: " + renewError.Message);
-                        Revoked?.Invoke(renewError.Message);
+                        _log("background events rejected permanently: " + error.Message);
+                        Revoked?.Invoke(error.Message);
                         return;
                     }
+                    if (!renewed && IsAuthRejection(error))
+                    {
+                        renewed = true;
+                        try
+                        {
+                            var session = await _renewAsync(ct);
+                            ct.ThrowIfCancellationRequested();
+                            token = session.SessionToken;
+                            _log("background events session renewed");
+                            continue;
+                        }
+                        catch (Exception renewError)
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            _log("background events renew failed: " + renewError.Message);
+                            if (IsTerminalRejection(renewError) || IsAuthRejection(renewError))
+                            {
+                                Revoked?.Invoke(renewError.Message);
+                                return;
+                            }
+                            // A failed renewal over an unavailable network is not revocation.
+                            renewed = false;
+                        }
+                    }
+                    _log($"background events error, retrying in {backoff.TotalSeconds:n0}s: {error.Message}");
+                    try { await Task.Delay(backoff, ct); } catch { return; }
+                    if (backoff < TimeSpan.FromSeconds(30)) backoff *= 2;
                 }
-                _log($"background events error, retrying in {backoff.TotalSeconds:n0}s: {error.Message}");
-                try { await Task.Delay(backoff, ct); } catch { return; }
-                if (backoff < TimeSpan.FromSeconds(30)) backoff *= 2;
             }
+        }
+        finally
+        {
+            cts.Dispose();
         }
     }
 
@@ -194,16 +229,20 @@ internal sealed class BackgroundEventWatcher : IDisposable
 
     private static bool IsTerminalRejection(Exception error) =>
         error.Message.Contains("device_revoked", StringComparison.Ordinal) ||
+        error is GatewayAuth.ProbeRejectedException ||
         error.Message.Contains("device_expired", StringComparison.Ordinal) ||
         error.Message.Contains("device credential", StringComparison.OrdinalIgnoreCase) ||
         // Matching token, not UI copy: it recognises the credential failure the gateway
         // reports in prose. It stays a literal on purpose (see Resources/README.md).
         error.Message.Contains("设备凭据", StringComparison.Ordinal);
 
-    private static bool IsAuthRejection(Exception error) =>
-        error.Message.Contains("401", StringComparison.Ordinal) ||
+    private static readonly Regex AuthStatusPattern = new(
+        @"\bHTTP(?:/\d+(?:\.\d+)?)?\s+(?:401|403)\b|\bstatus(?:\s+code)?\s*[:=]?\s*(?:401|403)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsAuthRejection(Exception error) =>
         error.Message.Contains("authentication_failed", StringComparison.Ordinal) ||
-        error.Message.Contains("403", StringComparison.Ordinal);
+        AuthStatusPattern.IsMatch(error.Message);
 }
 
 /// <summary>
@@ -218,16 +257,23 @@ internal sealed class WatcherSessionBinding(
         if (isCurrent()) action();
     }));
 
-    internal async Task<NativeSession> RenewAsync(
+    internal Task<NativeSession> RenewAsync(
         Func<SavedDevice, string, CancellationToken, Task<NativeSession>> renew,
         Action<SavedDevice, NativeSession> commit,
+        CancellationToken ct) =>
+        RenewAsync(renew, (target, session, _) => commit(target, session), ct);
+
+    internal async Task<NativeSession> RenewAsync(
+        Func<SavedDevice, string, CancellationToken, Task<NativeSession>> renew,
+        Action<SavedDevice, NativeSession, RelayUpdateSnapshot> commit,
         CancellationToken ct)
     {
-        var token = await dispatcher.InvokeAsync(() =>
+        var (token, snapshot) = await dispatcher.InvokeAsync(() =>
         {
             RequireCurrent(ct);
-            return device.GetDeviceToken()
+            var credential = device.GetDeviceToken()
                 ?? throw new InvalidOperationException(Strings.Connect_CredentialUnavailable);
+            return (credential, RelayUpdateSnapshot.Capture(device));
         });
         var session = await renew(device, token, ct).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>
@@ -235,7 +281,7 @@ internal sealed class WatcherSessionBinding(
             // A response may already be complete when cancellation arrives. Network
             // cancellation alone cannot protect cookies or relay metadata at commit.
             RequireCurrent(ct);
-            commit(device, session);
+            commit(device, session, snapshot);
         });
         return session;
     }

@@ -10,7 +10,7 @@ A Windows client for DSH Mobile. It connects through the authenticated HTTPS pag
 
 ## Download
 
-**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe)** · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
+**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)** · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
 Run it, **choose the install location** in the wizard (the default is `%LocalAppData%\Programs\DshMobile`; no administrator rights needed), then launch from the Start Menu. You can also tick the desktop shortcut.
 
@@ -23,7 +23,7 @@ The device token in `data\devices.json` is sealed with the current Windows accou
 <details>
 <summary>Need the portable build (no registry writes, folder you can carry)?</summary>
 
-[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip)  · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip.sha256)
+[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip)  · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
 
 Unzip into any writable folder and run `DshMobile.Win.exe`. Nothing is installed and nothing is written to the registry; the whole folder can be carried on a stick, with `data\` sitting beside the program.
 
@@ -33,7 +33,7 @@ Same contents as the installer, just without the Start Menu shortcut and the uni
 
 To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the checksum file.
 
-> **Independent release**: currently `0.1.10`, published on its own `windows-v*` track separately from the plugin and not part of the npm package. Attach `data\client.log` when reporting an issue.
+> **Independent release**: currently `0.1.12`, published on its own `windows-v*` track separately from the plugin and not part of the npm package. Attach `data\client.log` when reporting an issue.
 
 ## Requirements
 
@@ -43,13 +43,13 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 | Architecture | **x64** only (no ARM64; cannot run or be built on Linux/macOS) |
 | Runtime | No .NET install needed (self-contained publish) |
 | WebView2 | Evergreen Runtime. Included in Windows 11; install it once on Windows 10 — see https://developer.microsoft.com/microsoft-edge/webview2 |
-| First iroh connection | Downloads and verifies the official component (about 14.4 MiB / 15,151,616 bytes; reuses the plugin's installed copy when available) |
+| First iroh connection | Downloads and verifies the official component (about 15.3 MiB / 16,056,320 bytes; reuses the plugin's installed copy when available) |
 
 ## Features
 
 ### Connecting
 
-- **Three transports**: `LAN`, `remote` (both paste a `https://…/mobile-access/pair#…` pairing link), and `iroh` (paste iroh pairing content; the official component builds the encrypted tunnel). Optional `relay` URLs from a pairing descriptor are saved as `RelayUrls` and forwarded to the `phone-sim` sidecar via `--relay-url`. Because `--relay-url` requires sidecar **0.1.0-alpha.3 or newer**, connecting with saved `RelayUrls` against an older pinned component fails clearly asking you to update the component (Default n0 is unaffected). The Windows client currently runs the sidecar via `phone-sim` and does not yet expose `PeerPath` reporting or relay outage probing.
+- **Three transports**: `LAN`, `remote` (both paste a `https://…/mobile-access/pair#…` pairing link), and `iroh` (paste iroh pairing content; the official component builds the encrypted tunnel). Optional `relay` URLs and `relayPolicy` (`custom-only` / `relay-only`) from a pairing descriptor are saved on the device record and forwarded to the `phone-sim` sidecar via `--relay-url` / `--relay-policy`. Custom/official relay flags require sidecar **0.1.0-alpha.3 or newer**, and strict relay policies with `network-change` require the pinned **0.1.0-alpha.5 or newer** component; older pinned copies fail clearly asking you to update the component (Default n0 is unaffected). The Windows client currently runs the sidecar via `phone-sim` and does not yet expose `PeerPath` reporting or relay outage probing.
 - **LAN discovery**: scan the network or type an address to find a computer, then paste that computer's pairing link. A link whose address disagrees with the discovery result asks for confirmation.
 - **No re-scanning**: pair once, then just press Connect.
 - **Address tracking**: when a remote address changes or a credential expires, paste that computer's current link to update the address and keep its name. A computer with a pinned certificate only accepts links that also require pinning; it is never downgraded.
@@ -72,7 +72,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 
 ### Updates
 
-- **Update in place**: the bottom of the settings page checks for a newer `windows-v*` release. When that release ships an installer, the button becomes "Update to x.y.z"; clicking it downloads the installer (with progress and a cancel button), verifies it against the published `.sha256` file, then starts the installer and exits. A mismatch deletes the download and never runs it. The installer is pinned to the current folder so pairings, settings and logs in `data\` stay; reopen the client when it finishes. A release that only ships the portable zip gets a link to the download page instead.
+- **Update in place**: The client checks for new `windows-v*` releases quietly at startup. A manual check at the bottom of Settings takes priority. The button changes to “Update to x.y.z” only when the release includes both an installer and its `.sha256` file. Click it to download the installer with progress and cancellation. The client starts the installer and exits after verification, and removes the download if verification fails or is interrupted. The installer targets the current folder and preserves pairings, settings and logs in `data\`. If either asset is missing, open that version’s release page to download it manually.
 
 ### Security
 

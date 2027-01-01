@@ -113,6 +113,11 @@ describe('iroh pairing descriptor', () => {
     const legacy = await fixtureDescriptor(now)
     const legacyEncoded = encodePairingDescriptor(legacy, { now })
     expect(decodePairingDescriptor(legacyEncoded, { now }).relay).toBeUndefined()
+    const strict = { ...legacy, relay: ['https://backup.example.com/'], relayPolicy: 'relay-only' as const }
+    expect(decodePairingDescriptor(encodePairingDescriptor(strict, { now }), { now })).toEqual(strict)
+    expect(() => validatePairingDescriptor({ ...strict, relay: undefined }, { now })).toThrow()
+    expect(() => validatePairingDescriptor({ ...strict, relayPolicy: 'mixed' }, { now })).toThrow()
+    expect(() => validatePairingDescriptor({ ...strict, relay: ['https://relay.saya.work/'] }, { now })).toThrow()
     const withRelay = { ...legacy, relay: ['https://relay.saya.work/', 'https://relay.saya.work', 'https://backup.example.com/'] }
     const encoded = encodePairingDescriptor(withRelay, { now })
     const decoded = decodePairingDescriptor(encoded, { now })

@@ -207,6 +207,7 @@ class MainActivity : Activity() {
     private var loadingConnectionAttempt: ConnectionAttemptController.Attempt? = null
     private var loadingDocumentGeneration: Int? = null
     private var recoveryStoppedBrowser: WebView? = null
+    private var recoveryCancelledBrowser: WebView? = null
     private val deviceStatusHandler = Handler(Looper.getMainLooper())
     private val backUiHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
@@ -565,6 +566,14 @@ class MainActivity : Activity() {
         sameHostGate.pause()
         sameHostProbeCancellation?.cancel()
         sameHostProbeCancellation = null
+        networkRecoveryGate.cancel()
+        networkProbeScheduler.cancel()
+        networkRecoveryCancellation?.cancel()
+        networkRecoveryCancellation = null
+        networkNotificationTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkNotificationTimeout = null
+        networkRecoveryTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkRecoveryTimeout = null
         if (sameHostRestoreAttempt != null && pendingConnection === sameHostRestoreAttempt) {
             withdrawConnectionAttempt()
             cancelAutomaticRecovery()
@@ -784,7 +793,10 @@ class MainActivity : Activity() {
             invalidateRestoreAttempts(if (reason == ConnectionAttemptController.Reason.TIMED_OUT) "timeout" else "cancelled")
             invalidatePairingAttempts()
             scanCanceled.set(true)
-            if (preserveBrowser != null && webView === preserveBrowser) recoveryStoppedBrowser = preserveBrowser
+            if (preserveBrowser != null && webView === preserveBrowser) {
+                recoveryStoppedBrowser = preserveBrowser
+                if (reason == ConnectionAttemptController.Reason.CANCELLED) recoveryCancelledBrowser = preserveBrowser
+            }
             if (!isFinishing && !isDestroyed) {
                 if (preserveBrowser == null || webView !== preserveBrowser) returnToOwner?.invoke(reason)
                 else {
@@ -1427,6 +1439,14 @@ class MainActivity : Activity() {
         )
         divider()
         group.addView(
+            settingsRow(
+                R.drawable.ic_task_notification,
+                R.string.task_reminder_privacy_title,
+                getString(if (BackgroundNotificationService.isGenericReminderText(this)) R.string.task_reminder_privacy_on else R.string.task_reminder_privacy_off),
+            ) { showTaskReminderPrivacySettings() },
+        )
+        divider()
+        group.addView(
             settingsRow(R.drawable.ic_refresh, R.string.check_for_updates, "v" + BuildConfig.VERSION_NAME) { checkForAppUpdate() },
         )
         screen.content.addView(group, fullWidth())
@@ -1509,6 +1529,61 @@ class MainActivity : Activity() {
                     dismissSheet(dialog)
                     TaskProgressLiveUpdate.setEnabled(this, index == 1)
                     if (index == 1 && !TaskProgressLiveUpdate.canPost(this)) openTaskNotificationSettings()
+                    showSettings(animate = false)
+                }
+                sheet.addView(row, fullWidth())
+            }
+            sheet.addView(
+                sheetRow(getString(R.string.cancel), onClick = { dismissSheet(dialog) }).apply {
+                    setTextColor(getColor(R.color.app_secondary))
+                },
+                fullWidth(),
+            )
+        }
+    }
+
+    private fun showTaskReminderPrivacySettings() {
+        val selected = if (BackgroundNotificationService.isGenericReminderText(this)) 1 else 0
+        showBottomSheet(getString(R.string.task_reminder_privacy_title)) { sheet, dialog ->
+            sheet.addView(
+                TextView(this).apply {
+                    setText(R.string.task_reminder_privacy_description)
+                    textSize = UiTokens.bodySp
+                    setTextColor(getColor(R.color.app_secondary))
+                },
+                fullWidth().apply { bottomMargin = dp(UiTokens.gap) },
+            )
+            listOf(getString(R.string.task_reminder_privacy_off), getString(R.string.task_reminder_privacy_on)).forEachIndexed { index, label ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(UiTokens.gap), dp(12), dp(UiTokens.gap), dp(12))
+                    minimumHeight = dp(48)
+                    background = roundedRipple(Color.TRANSPARENT, UiTokens.iconRadius)
+                    isClickable = true
+                    isFocusable = true
+                    isSelected = index == selected
+                    contentDescription = label
+                }
+                row.addView(
+                    TextView(this).apply {
+                        text = label
+                        textSize = UiTokens.itemTitleSp
+                        setTextColor(getColor(if (index == selected) R.color.app_accent else R.color.app_foreground))
+                        if (index == selected) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (index == selected) {
+                    row.addView(selectionMark(), LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                        leftMargin = dp(UiTokens.gap)
+                    })
+                }
+                row.setOnClickListener {
+                    dismissSheet(dialog)
+                    BackgroundNotificationService.setGenericReminderText(this, index == 1)
                     showSettings(animate = false)
                 }
                 sheet.addView(row, fullWidth())
@@ -3120,7 +3195,9 @@ class MainActivity : Activity() {
     private fun hasIrohTransport(binding: IrohDeviceBinding): Boolean =
         BuildConfig.IROH_NATIVE_ENABLED && activeIroh?.let {
             it.endpoint.origin == binding.origin && it.endpoint.peerId == binding.endpointId &&
-                it.relayUrls == binding.relayUrls && irohController.owns(it.requestId)
+                it.relayUrls == binding.relayUrls && it.relayPolicy == binding.relayPolicy &&
+                irohController.owns(it.requestId) &&
+                irohController.status(it.requestId) == IrohTransportStatus.READY
         } == true
 
     private fun transportFor(origin: GatewayOrigin): TransportEndpoint {
@@ -3243,7 +3320,8 @@ class MainActivity : Activity() {
         if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(IllegalStateException("iroh:unavailable")); return }
         activeIroh = null
         val request = IrohConnectionRequest(binding.endpointId, code,
-            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath, binding.localPort, binding.relayUrls)
+            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath,
+            binding.localPort, binding.relayUrls, binding.relayPolicy)
         val id = irohController.connect(request, { session ->
             if (!connectionAttempts.isCurrent(attempt) || isFinishing || isDestroyed || session.endpoint.origin != binding.origin) {
                 irohController.cancel(session.requestId)
@@ -4246,7 +4324,8 @@ class MainActivity : Activity() {
         dismissDeviceUndo()
         val binding = activeIroh?.takeIf { it.endpoint.origin == origin && irohController.owns(it.requestId) }
             ?.let { carrier ->
-                IrohDeviceBinding(carrier.endpoint.peerId, carrier.endpoint.localPort, session.irohRelayUrls ?: carrier.relayUrls)
+                IrohDeviceBinding(carrier.endpoint.peerId, carrier.endpoint.localPort, carrier.relayUrls, carrier.relayPolicy)
+                    .withSyncedRelays(session.irohRelayUrls, session.irohRelayPolicy)
             }
         if (IrohDeviceBinding.isIrohHost(origin.host) && binding == null) return null
         val key = binding?.let { "iroh:${it.endpointId}:${session.instanceId}" } ?: "${mode.name.lowercase()}:${session.instanceId}"
@@ -4361,9 +4440,136 @@ class MainActivity : Activity() {
         SameHostNetworkMonitor(
             this,
             check = ::checkSameHostConnection,
-            onNetworkChanged = { if (activeIroh != null) irohController.notifyNetworkChange() },
+            onNetworkChanged = ::onDefaultNetworkChanged,
         )
     }
+    private val networkRecoveryGate = NetworkRecoveryGate()
+    private val networkProbeScheduler by lazy {
+        LatestProbeScheduler(
+            delegate = sameHostProbeExecutor,
+            dispatch = { runnable -> restoreUiHandler.post(runnable) },
+            isShutdown = { isFinishing || isDestroyed || sameHostProbeExecutor.isShutdown },
+            scheduleRetry = { delayMs, runnable -> restoreUiHandler.postDelayed(runnable, delayMs) },
+        )
+    }
+    private var networkRecoveryCancellation: NativeConnectionCancellation? = null
+    private var networkNotificationTimeout: Runnable? = null
+    private var networkRecoveryTimeout: Runnable? = null
+
+    /** Network hints are independent of the optional cross-host switching preference. */
+    private fun onDefaultNetworkChanged() {
+        sameHostProbeCancellation?.cancel()
+        sameHostProbeCancellation = null
+        sameHostGate.networkChanged()
+        networkProbeScheduler.cancel()
+        networkRecoveryCancellation?.cancel()
+        networkRecoveryCancellation = null
+        networkNotificationTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkNotificationTimeout = null
+        networkRecoveryTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkRecoveryTimeout = null
+        val owner = networkRecoveryGate.changed()
+        val generation = restoreGeneration
+        val notificationTimeout = object : Runnable {
+            override fun run() {
+                if (networkNotificationTimeout === this) networkNotificationTimeout = null
+                // A withdrawn native owner or rejected worker must not wedge ordinary detection.
+                if (!networkRecoveryGate.notified(owner)) return
+                if (generation != restoreGeneration || !activityResumed || isFinishing || isDestroyed) return
+                checkNetworkRecovery(owner, generation)
+                checkSameHostConnection()
+            }
+        }
+        networkNotificationTimeout = notificationTimeout
+        restoreUiHandler.postDelayed(notificationTimeout, 10_000)
+        // Also notify a pending carrier; native owns all of that request's endpoints.
+        irohController.notifyNetworkChange {
+            if (!networkRecoveryGate.notified(owner)) return@notifyNetworkChange
+            if (networkNotificationTimeout === notificationTimeout) networkNotificationTimeout = null
+            restoreUiHandler.removeCallbacks(notificationTimeout)
+            if (generation != restoreGeneration || !activityResumed || isFinishing || isDestroyed) return@notifyNetworkChange
+            checkNetworkRecovery(owner, generation)
+            checkSameHostConnection()
+        }
+    }
+
+    private fun checkNetworkRecovery(owner: Int, generation: Int) {
+        val browser = webView ?: return
+        if (recoveryCancelledBrowser === browser || showingSetup || pendingConnection != null ||
+            restoreAttemptGate.restorePending || recoveryScheduled || initialPageLoadPending()) return
+        val key = activeDeviceKey ?: return
+        val requested = pairedDeviceStore.load().firstOrNull { it.key == key } ?: return
+        if (requested.status in setOf(PairedDeviceStatus.REVOKED, PairedDeviceStatus.EXPIRED,
+                PairedDeviceStatus.ADDRESS_CHANGED) || requested.expiresAt <= System.currentTimeMillis()) return
+        val origin = gatewayOrigin ?: return
+        val document = secureWebViewClient?.currentDocumentGeneration
+        val cancellation = NativeConnectionCancellation { task -> connectionCancellationExecutor.execute(task) }
+        networkRecoveryCancellation = cancellation
+        fun workerCurrent(): Boolean = networkRecoveryGate.current(owner) && !cancellation.isCancelled
+        fun current(): Boolean = workerCurrent() &&
+            activityResumed && !isFinishing && !isDestroyed && generation == restoreGeneration &&
+            webView === browser && gatewayOrigin == origin && activeDeviceKey == key &&
+            recoveryCancelledBrowser !== browser && !showingSetup &&
+            pendingConnection == null && !restoreAttemptGate.restorePending &&
+            secureWebViewClient?.currentDocumentGeneration == document &&
+            pairedDeviceStore.load().any { it.key == key && PairedDeviceStatusPolicy.mayApplyResult(it, requested) }
+        fun recover() {
+            if (!current()) return
+            if (recoveryStoppedBrowser === browser) recoveryStoppedBrowser = null
+            if (!canRecoverAutomatically()) return
+            // A later network event gets a fresh bounded budget, not an endless timer loop.
+            if (recoveryAttempt >= RECOVERY_DELAYS_MS.size) cancelAutomaticRecovery()
+            failureDialog?.dismiss()
+            failureDialog = null
+            if (requested.iroh != null) stopIrohTransport()
+            scheduleAutomaticRecovery()
+        }
+        val probeStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        networkRecoveryTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkRecoveryTimeout = null
+        val timeout = object : Runnable {
+            override fun run() {
+                if (networkRecoveryTimeout === this) networkRecoveryTimeout = null
+                if (probeStarted.get() && current()) recover()
+                cancellation.cancel()
+                if (networkRecoveryCancellation === cancellation) networkRecoveryCancellation = null
+            }
+        }
+        networkRecoveryTimeout = timeout
+        // Exceed Rust HEAL_BUDGET (12s) so an in-place self-healing iroh carrier is not aborted.
+        val timeoutMs = if (requested.iroh != null) 15_000L else 10_000L
+        restoreUiHandler.postDelayed(timeout, timeoutMs)
+        // Schedule through a coalescing slot so an event storm never drops the newest intent.
+        networkProbeScheduler.submit {
+            if (!workerCurrent()) {
+                runOnUiThread {
+                    restoreUiHandler.removeCallbacks(timeout)
+                    if (networkRecoveryTimeout === timeout) networkRecoveryTimeout = null
+                    if (networkRecoveryCancellation === cancellation) networkRecoveryCancellation = null
+                }
+                return@submit
+            }
+            probeStarted.set(true)
+            val result = runCatching { NativeAuthClient.probe(requested.origin, requested.deviceToken,
+                requested.caCertificate, requested.instanceId, cancellation, transportFor(requested.origin)) }
+            runOnUiThread {
+                restoreUiHandler.removeCallbacks(timeout)
+                if (networkRecoveryTimeout === timeout) networkRecoveryTimeout = null
+                if (networkRecoveryCancellation === cancellation) networkRecoveryCancellation = null
+                if (!current()) return@runOnUiThread
+                val latest = pairedDeviceStore.load().firstOrNull { it.key == key } ?: return@runOnUiThread
+                val updated = PairedDeviceStatusPolicy.applyProbe(latest, requested, result.getOrNull(),
+                    (result.exceptionOrNull() as? NativeAuthFailure)?.kind, System.currentTimeMillis())
+                withCredentialStorage { pairedDeviceStore.update(key) { updated } }
+                if (updated.status == PairedDeviceStatus.REVOKED) {
+                    cancelAutomaticRecovery()
+                    handleDeviceRevoked()
+                } else if (result.isFailure && ConnectionRestorePolicy.failureDisposition(
+                        result.exceptionOrNull(), false) == RestoreFailureDisposition.RETRY_TRANSIENT) recover()
+            }
+        }
+    }
+
     private var capturedDraft: Pair<WebView, org.json.JSONObject>? = null
     private fun releaseCapturedDraft() {
         capturedDraft?.let { (browser, snapshot) -> PlainTextDraftTransfer(restoreUiHandler).release(browser, snapshot) }
@@ -4443,7 +4649,7 @@ class MainActivity : Activity() {
 
     /** Only authenticated probes can trigger recovery or offer a voluntary LAN return. */
     private fun checkSameHostConnection() {
-        if (!automaticSameHost() || showingSetup || sameHostRestoreAttempt != null || sameHostConfirmation != null ||
+        if (networkRecoveryGate.awaitingNotification || !automaticSameHost() || showingSetup || sameHostRestoreAttempt != null || sameHostConfirmation != null ||
             (webView != null && recoveryStoppedBrowser === webView)) return
         val rows = pairedDeviceStore.load()
         val active = rows.firstOrNull { it.key == activeDeviceKey } ?: return
@@ -4479,7 +4685,7 @@ class MainActivity : Activity() {
         restoreUiHandler.postDelayed(timeout, 10_000)
         restoreWorkGate.submit(
             key = "${target.instanceId}:${target.deviceToken}",
-            workExecutor = sameHostProbeExecutor,
+            workExecutor = networkProbeScheduler.externalExecutor,
             isCurrent = { sameHostGate.current(owner) && !cancellation.isCancelled },
             onRejected = { runOnUiThread {
                 restoreUiHandler.removeCallbacks(timeout)
@@ -4768,6 +4974,14 @@ class MainActivity : Activity() {
     }
 
     private fun cancelAutomaticRecovery() {
+        networkRecoveryGate.cancel()
+        networkProbeScheduler.cancel()
+        networkRecoveryCancellation?.cancel()
+        networkRecoveryCancellation = null
+        networkNotificationTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkNotificationTimeout = null
+        networkRecoveryTimeout?.let(restoreUiHandler::removeCallbacks)
+        networkRecoveryTimeout = null
         recoveryHandler.removeCallbacksAndMessages(null)
         recoveryAttempt = 0
         restoreAttemptGate.cancelRetry()
@@ -4908,6 +5122,9 @@ class MainActivity : Activity() {
                     bridgeSessionRenewal.finish(request, "unavailable")
                 },
             ) { disposition ->
+                if (disposition == RestoreFailureDisposition.RETRY_TRANSIENT && device.iroh != null) {
+                    stopIrohTransport()
+                }
                 finishConnectionAttempt(attempt)
                 bridgeSessionRenewal.finish(request, if (disposition == RestoreFailureDisposition.RETRY_TRANSIENT) "transient" else "authentication_failed")
             }
@@ -5133,6 +5350,10 @@ class MainActivity : Activity() {
                             activatePairedDevice(saved)
                         }
                         onActivated()
+                        if (preserveWebView != null && webView === preserveWebView) {
+                            recoveryStoppedBrowser = null
+                            recoveryCancelledBrowser = null
+                        }
                         restoreAttemptGate.completeRestore(generation)
                         if (onSessionInstalled != null) onSessionInstalled()
                         else if (preserveWebView == null) {
@@ -5344,6 +5565,7 @@ class MainActivity : Activity() {
         webView = browser
         loadingConnectionAttempt = pendingConnection
         recoveryStoppedBrowser = null
+        recoveryCancelledBrowser = null
         browser.setBackgroundColor(getColor(R.color.app_background))
         browser.settings.apply {
             javaScriptEnabled = true
@@ -6023,6 +6245,7 @@ class MainActivity : Activity() {
             .setMessage(message)
             .setPositiveButton(R.string.retry) { _, _ ->
                 recoveryStoppedBrowser = null
+                recoveryCancelledBrowser = null
                 if ((failure == LoadFailure.NETWORK || failure == LoadFailure.AUTH_EXPIRED || failure == LoadFailure.SERVICE_UNAVAILABLE)
                     && canRecoverAutomatically()
                 ) {
@@ -6086,6 +6309,7 @@ class MainActivity : Activity() {
         loadingConnectionAttempt = null
         loadingDocumentGeneration = null
         recoveryStoppedBrowser = null
+        recoveryCancelledBrowser = null
     }
 
     private fun textView(
@@ -6413,7 +6637,7 @@ class MainActivity : Activity() {
         const val LAN_CONNECTION_BUDGET_MS = 30_000L
         const val REMOTE_CONNECTION_BUDGET_MS = 60_000L
         const val APP_RELEASES_URL = "https://github.com/saya-ch/dsh-mobile/releases/latest"
-        val RECOVERY_DELAYS_MS = longArrayOf(0L, 1_000L, 3_000L, 8_000L)
+        val RECOVERY_DELAYS_MS = longArrayOf(500L, 2_000L, 5_000L, 10_000L, 15_000L)
         val MIME_TYPE = Regex("^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+*-]+$")
         val UNSAFE_FILENAME = Regex("[\\\\/:*?\"<>|\\p{Cc}]")
     }

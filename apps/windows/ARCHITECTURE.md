@@ -4,7 +4,7 @@
 
 本文说明 Windows 客户端的内部结构，便于维护者审阅与后续对齐。功能、构建命令、系统要求与发布状态见 [README.md](README.md)。
 
-> 状态：本客户端已合入 `main`，在独立的 `windows-v*` 轨道发布（当前为 `0.1.10`）。支持范围见 README「系统要求」。
+> 状态：本客户端已合入 `main`，在独立的 `windows-v*` 轨道发布（当前为 `0.1.12`）。支持范围见 README「系统要求」。
 
 ## 组件职责
 
@@ -24,6 +24,7 @@
 | `ConnectionDiagnosis.cs` | 连接失败分类（凭据失效、协议版本、WebView2 缺失、CA 不符、DNS、HTTP 426/429/5xx）与用户文案 |
 | `WebView2Availability.cs` | 启动前探测 WebView2 Evergreen 运行时；缺失时直接给出安装地址与 x64 提示，而不是等初始化超时 |
 | `UpdateCheck.cs` | `windows-v*` Release 的分页抓取、预发布过滤、HTTPS/来源校验与安装包／`.sha256` 资产选择 |
+| `UpdateCheckSession.cs` | 窗口内的更新检查状态。手动检查取代启动检查，关闭窗口后忽略迟到结果。保留发布页链接，只有安装包和校验文件齐全时才允许自动更新 |
 | `UpdateInstaller.cs` | 更新链路：下载安装包（整体/单次读取两层超时 + 取消）、比对 SHA-256、启动 Inno Setup 静默升级；校验不过绝不安装 |
 | `CrashGuard.cs` / `RelativeTime.cs` | 未捕获异常兜底；设备卡片「19 分钟前」这类相对时间文案 |
 | `CrashReporting.cs` | 匿名崩溃上报：配置 SDK 只发送错误堆栈、发送前清除身份与路径，并作为 `CrashGuard` 的上报出口；`AppSettings` 的 `CrashReportingEnabled` 与 `DSH_MOBILE_SENTRY_DISABLE` 控制开关 |

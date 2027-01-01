@@ -163,4 +163,396 @@ class BackgroundTaskNotificationTest {
         assertFalse(BackgroundTaskNotification.canPost(notificationsEnabled = true, taskChannelBlocked = true))
         assertFalse(BackgroundTaskNotification.canPost(notificationsEnabled = false, taskChannelBlocked = true))
     }
+
+    @Test
+    fun genericOnlyOverridesEventTitleAndBodyAndProgressBody() {
+        assertEquals(fallbackTitle, BackgroundTaskNotification.title("Private session", fallbackTitle, genericOnly = true))
+        assertEquals(fallbackBody, BackgroundTaskNotification.body("Secret reply excerpt", fallbackBody, genericOnly = true))
+        assertEquals("Private session", BackgroundTaskNotification.title("Private session", fallbackTitle, genericOnly = false))
+        assertEquals("Secret reply excerpt", BackgroundTaskNotification.body("Secret reply excerpt", fallbackBody, genericOnly = false))
+        assertEquals(fallbackBody, BackgroundTaskNotification.progressBody("Private session", fallbackBody, genericOnly = true))
+        assertEquals("Private session", BackgroundTaskNotification.progressBody("Private session", fallbackBody, genericOnly = false))
+    }
+
+    @Test
+    fun bridgeNotificationTextRedactsDoneAndPromptTagsWhenGenericOnly() {
+        val doneTitle = "Task finished"
+        val doneBody = "Your DSH task finished"
+        val promptTitle = "Task needs input"
+        val promptBody = "Your DSH task needs a response"
+        assertEquals(
+            "Private title" to "Secret body",
+            BackgroundTaskNotification.bridgeNotificationText(
+                tag = BackgroundTaskNotification.tag("s", 1),
+                title = "Private title",
+                body = "Secret body",
+                genericDoneTitle = doneTitle,
+                genericDoneBody = doneBody,
+                genericPromptTitle = promptTitle,
+                genericPromptBody = promptBody,
+                genericOnly = false,
+            ),
+        )
+        assertEquals(
+            doneTitle to doneBody,
+            BackgroundTaskNotification.bridgeNotificationText(
+                tag = "dsh-task-done",
+                title = "Private title",
+                body = "Secret body",
+                genericDoneTitle = doneTitle,
+                genericDoneBody = doneBody,
+                genericPromptTitle = promptTitle,
+                genericPromptBody = promptBody,
+                genericOnly = true,
+            ),
+        )
+        assertEquals(
+            doneTitle to doneBody,
+            BackgroundTaskNotification.bridgeNotificationText(
+                tag = BackgroundTaskNotification.tag("s", 2),
+                title = "Private title",
+                body = "Secret body",
+                genericDoneTitle = doneTitle,
+                genericDoneBody = doneBody,
+                genericPromptTitle = promptTitle,
+                genericPromptBody = promptBody,
+                genericOnly = true,
+            ),
+        )
+        assertEquals(
+            promptTitle to promptBody,
+            BackgroundTaskNotification.bridgeNotificationText(
+                tag = "dsh-task-prompt",
+                title = "Private title",
+                body = "Secret body",
+                genericDoneTitle = doneTitle,
+                genericDoneBody = doneBody,
+                genericPromptTitle = promptTitle,
+                genericPromptBody = promptBody,
+                genericOnly = true,
+            ),
+        )
+    }
+
+    @Test
+    fun historicalTaskCanLeaveAndReturnWithoutBecomingANewCompletion() {
+        val a = BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag("a", 1), "lan:a") + ":100"
+        val b = BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag("a", 1), "lan:b") + ":100"
+        val initial = BackgroundTaskNotification.retainReplayHistory(emptySet(), listOf(a))
+        val absent = BackgroundTaskNotification.retainReplayHistory(initial, emptyList())
+        assertTrue(a in absent)
+        assertFalse(b in absent)
+        val returned = BackgroundTaskNotification.retainReplayHistory(absent, listOf(a))
+        assertEquals(setOf(a), returned)
+        val bounded = BackgroundTaskNotification.retainReplayHistory(returned, listOf("new-1", "new-2"), max = 2)
+        assertEquals(setOf("new-1", "new-2"), bounded)
+    }
+
+    @Test
+    fun snapshotRecoversMissedCompletionsWithoutReplayingHistory() {
+        val done = task()
+        val previous = WidgetProgress(102L, listOf(task(WidgetTaskState.RUNNING, updatedAt = 102L)))
+        assertFalse(BackgroundTaskNotification.isHistoricalReplay(done, previous))
+        // Host generatedAt and task updatedAt share the Host clock; a clock step back
+        // must not block a matching attempt that was already running before the gap.
+        assertFalse(BackgroundTaskNotification.isHistoricalReplay(done, previous.copy(generatedAt = 500L)))
+        assertFalse(BackgroundTaskNotification.isHistoricalReplay(done, WidgetProgress(102L, emptyList())))
+        assertTrue(BackgroundTaskNotification.isHistoricalReplay(done, null))
+        assertTrue(BackgroundTaskNotification.isHistoricalReplay(done, WidgetProgress(106L, emptyList())))
+        assertFalse(BackgroundTaskNotification.isHistoricalReplay(done.copy(state = WidgetTaskState.FAILED), null))
+        assertFalse(BackgroundTaskNotification.isHistoricalReplay(done.copy(state = WidgetTaskState.CANCELLED), null))
+    }
+
+    @Test
+    fun snapshotAndDelayedAnnouncementShareOnlySuccessfulDelivery() {
+        val done = task()
+        fun announcement(state: String?) = BackgroundTaskNotification.decideBackgroundCompletionRecord(
+            deviceKey = "lan:a", cached = done, recorded = state != null, previousState = state,
+            observedAttempt = if (state == null) -1L else 100L, existingUpdatedAt = 105L, existingRetry = -1L,
+        )
+        val write = BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write("DONE:100", 100L, 105L, false)
+        val skip = BackgroundTaskNotification.BackgroundCompletionRecordDecision.Skip
+        assertEquals(write, announcement(null))
+        // A failed post leaves the receipt absent, so the next announcement can try again.
+        assertEquals(write, announcement(null))
+        assertEquals(skip, announcement(write.token))
+        assertTrue(BackgroundTaskNotification.alreadyDelivered(done, write.token, write.attempt, -1L))
+        assertFalse(BackgroundTaskNotification.alreadyDelivered(task(WidgetTaskState.FAILED), write.token, write.attempt, -1L))
+        assertFalse(BackgroundTaskNotification.alreadyDelivered(task(WidgetTaskState.CANCELLED), write.token, write.attempt, -1L))
+        assertFalse(BackgroundTaskNotification.alreadyDelivered(task(startedAt = 200L, updatedAt = 250L), write.token, write.attempt, -1L))
+    }
+
+    @Test
+    fun onlyObservedRetryCanIdentifyAnEvictedAttempt() {
+        fun announcement(retry: Long) = BackgroundTaskNotification.decideBackgroundCompletionRecord(
+            deviceKey = "lan:a", cached = null, recorded = true, previousState = "DONE:100",
+            observedAttempt = 100L, existingUpdatedAt = 105L, existingRetry = retry,
+        )
+        assertEquals(BackgroundTaskNotification.BackgroundCompletionRecordDecision.Skip, announcement(-1L))
+        val delivery = BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write("DONE:200", 200L, null, true)
+        assertEquals(delivery, announcement(200L))
+        assertTrue(BackgroundTaskNotification.alreadyDelivered(task(startedAt = 200L, updatedAt = 250L), delivery.token, 200L, -1L))
+    }
+
+    private fun task(
+        state: WidgetTaskState = WidgetTaskState.DONE,
+        startedAt: Long = 100L,
+        updatedAt: Long = 105L,
+    ) = WidgetTask(
+        sessionId = "s",
+        parentSessionId = null,
+        title = "Task title",
+        state = state,
+        tool = null,
+        turn = 1,
+        step = 1,
+        startedAt = startedAt,
+        updatedAt = updatedAt,
+    )
+
+    @Test
+    fun decideBackgroundCompletionRecordSkipsInvalidOrConflictingState() {
+        val skip = BackgroundTaskNotification.BackgroundCompletionRecordDecision.Skip
+
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = null,
+                cached = task(),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "",
+                cached = task(),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(state = WidgetTaskState.FAILED),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(state = WidgetTaskState.CANCELLED),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+            ),
+        )
+        // Legacy single-marker FAILED/CANCELLED with hasPerKey == false (recorded == true) and cached == null.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = null,
+                recorded = true,
+                previousState = "FAILED:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = null,
+                recorded = true,
+                previousState = "CANCELLED:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        // Legacy base match with cached == null must not shadow the legacy marker.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = null,
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+                legacyBaseMatch = true,
+                legacyState = "FAILED:100",
+                legacyAttempt = 100L,
+            ),
+        )
+        // Legacy base match with cached DONE for same/older attempt must not shadow FAILED/CANCELLED.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 105L),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+                legacyBaseMatch = true,
+                legacyState = "CANCELLED:100",
+                legacyAttempt = 100L,
+            ),
+        )
+        // Per-key FAILED/CANCELLED with cached == null or same/older startedAt.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 110L),
+                recorded = true,
+                previousState = "FAILED:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 90L, updatedAt = 110L),
+                recorded = true,
+                previousState = "CANCELLED:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        // Per-key DONE:100 with cached == null must not downgrade to bare DONE/-1L.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = null,
+                recorded = true,
+                previousState = "DONE:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        // Older startedAt or older updatedAt on same startedAt.
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 99L, updatedAt = 120L),
+                recorded = true,
+                previousState = "DONE:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+        assertEquals(
+            skip,
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 104L),
+                recorded = true,
+                previousState = "DONE:100",
+                observedAttempt = 100L,
+                existingUpdatedAt = 105L,
+                existingRetry = -1L,
+            ),
+        )
+    }
+
+    @Test
+    fun decideBackgroundCompletionRecordWritesExpectedTokenAndPreservesNewerRetry() {
+        assertEquals(
+            BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write(
+                token = "DONE",
+                attempt = 100L,
+                updatedAt = 100L,
+                clearRetry = false,
+            ),
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 100L),
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = 200L,
+            ),
+        )
+        assertEquals(
+            BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write(
+                token = "DONE:100",
+                attempt = 100L,
+                updatedAt = 105L,
+                clearRetry = true,
+            ),
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 105L),
+                recorded = true,
+                previousState = "DONE:50",
+                observedAttempt = 50L,
+                existingUpdatedAt = 60L,
+                existingRetry = 100L,
+            ),
+        )
+        assertEquals(
+            BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write(
+                token = "DONE:100",
+                attempt = 100L,
+                updatedAt = 105L,
+                clearRetry = false,
+            ),
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = task(startedAt = 100L, updatedAt = 105L),
+                recorded = true,
+                previousState = "FAILED:50",
+                observedAttempt = 50L,
+                existingUpdatedAt = 60L,
+                existingRetry = 150L,
+            ),
+        )
+        assertEquals(
+            BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write(
+                token = "DONE",
+                attempt = -1L,
+                updatedAt = null,
+                clearRetry = false,
+            ),
+            BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                deviceKey = "lan:a",
+                cached = null,
+                recorded = false,
+                previousState = null,
+                observedAttempt = -1L,
+                existingUpdatedAt = -1L,
+                existingRetry = -1L,
+            ),
+        )
+    }
 }

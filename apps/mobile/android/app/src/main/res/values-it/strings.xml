@@ -119,6 +119,8 @@
     <string name="background_notifications_connecting_text">Apri DSH per riprovare o gestire i promemoria</string>
     <string name="background_notifications_done_title">Attività completata</string>
     <string name="background_notifications_done_body">Il tuo task DSH è terminato</string>
+    <string name="background_notifications_prompt_title">Attività in attesa di risposta</string>
+    <string name="background_notifications_prompt_body">Il tuo task DSH richiede una risposta</string>
     <string name="task_notifications_enabled">Notifiche attività attivate.</string>
     <string name="task_notifications_denied">Le notifiche attività restano disattivate. Puoi riprovare dalle impostazioni Generali di DSH.</string>
     <string name="paired_devices_title">Computer abbinati</string>
@@ -307,6 +309,12 @@
     <string name="widget_task_notice_done_title">Attività completata</string>
     <string name="widget_task_notice_failed_title">Attività non riuscita</string>
     <string name="widget_task_notice_cancelled_title">Attività annullata</string>
+    <string name="widget_task_notice_failed_body">Il tuo task DSH non è riuscito</string>
+    <string name="widget_task_notice_cancelled_body">Il tuo task DSH è stato annullato</string>
+    <string name="task_reminder_privacy_title">Promemoria attività generici</string>
+    <string name="task_reminder_privacy_on">Attivi</string>
+    <string name="task_reminder_privacy_off">Disattivi</string>
+    <string name="task_reminder_privacy_description">Mostra solo testo generico nei promemoria delle attività, senza titoli delle sessioni né estratti delle risposte. L\'isola attività e i widget restano attivi.</string>
     <string name="task_island_title">Isola attività</string>
     <string name="task_island_on">Attiva</string>
     <string name="task_island_off">Disattivata</string>

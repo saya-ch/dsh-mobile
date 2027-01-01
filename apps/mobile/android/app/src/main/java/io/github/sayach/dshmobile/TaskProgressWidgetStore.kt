@@ -39,7 +39,9 @@ internal class TaskProgressWidgetStore(context: Context) {
      * read, and without rewinding Host time. A null [source] keeps the legacy key check for
      * callers that have no request identity (widget redraws and tests).
      */
-    fun save(payload: String, savedAt: Long = System.currentTimeMillis(), source: Source? = null): Boolean {
+    fun save(
+        payload: String, savedAt: Long = System.currentTimeMillis(), source: Source? = null, replay: Boolean = false,
+    ): Boolean {
         val (merged, sequence, acceptedSource) = synchronized(WRITE_LOCK) {
             val incoming = TaskProgressWidgetModel.parse(payload) ?: return false
             val selected = selected()
@@ -51,9 +53,18 @@ internal class TaskProgressWidgetStore(context: Context) {
             val previousProgress = TaskProgressWidgetModel.parse(previous)
             if (previousProgress != null && incoming.generatedAt < previousProgress.generatedAt) return false
             val merged = TaskProgressTerminalReconciler.merge(previous, payload)
+            // A first stream snapshot includes retained history. Remember its exact attempts
+            // across redraws and polling without claiming a notification was delivered.
+            val history = preferences.getStringSet(KEY_HISTORY, emptySet()).orEmpty()
+            val historical = BackgroundTaskNotification.retainReplayHistory(history,
+                TaskProgressWidgetModel.parse(merged)?.tasks.orEmpty().mapNotNull { task ->
+                val identity = historyKey(task, deviceKey)
+                identity.takeIf { it in history || (replay && BackgroundTaskNotification.isHistoricalReplay(task, previousProgress)) }
+                },
+            )
             // apply updates the in-memory map synchronously; persistence happens off the render thread.
             preferences.edit().putString(KEY_SNAPSHOT, merged).putLong(KEY_SAVED_AT, savedAt)
-                .putString(KEY_DEVICE, deviceKey).apply()
+                .putString(KEY_DEVICE, deviceKey).putStringSet(KEY_HISTORY, historical).apply()
             // Serialize retry-edge recording under WRITE_LOCK (island prefs only, never device prefs)
             // so concurrent saves and clears cannot drop or rewind completion_retry markers.
             TaskProgressLiveUpdate.recordRetryAttempt(app, TaskProgressWidgetModel.parse(merged), selected?.key)
@@ -104,6 +115,13 @@ internal class TaskProgressWidgetStore(context: Context) {
         Snapshot(progress, preferences.getString(KEY_DEVICE, "").orEmpty(), Source(selected, generation, publishSequence.get()))
     }
 
+    fun isHistorical(task: WidgetTask, deviceKey: String): Boolean =
+        historyKey(task, deviceKey) in preferences.getStringSet(KEY_HISTORY, emptySet()).orEmpty()
+
+    private fun historyKey(task: WidgetTask, deviceKey: String): String =
+        BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag(task.sessionId, task.turn), deviceKey) +
+            ":${task.startedAt}"
+
     fun load(): WidgetProgress? = loadSnapshot()?.progress
     fun savedAt(): Long = if (matchesDevice()) preferences.getLong(KEY_SAVED_AT, 0L) else 0L
     fun addChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
@@ -112,12 +130,14 @@ internal class TaskProgressWidgetStore(context: Context) {
     fun removeChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
-    fun clear() {
+    fun clear(forgetHistory: Boolean = true) {
         val (sequence, deviceKey) = synchronized(WRITE_LOCK) {
             // Any response captured before this point must not refill the copy.
             generation++
             val deviceKey = preferences.getString(KEY_DEVICE, null) ?: selected()?.key
-            preferences.edit().remove(KEY_SNAPSHOT).remove(KEY_SAVED_AT).remove(KEY_DEVICE).apply()
+            preferences.edit().remove(KEY_SNAPSHOT).remove(KEY_SAVED_AT).remove(KEY_DEVICE).apply {
+                if (forgetHistory) remove(KEY_HISTORY)
+            }.apply()
             publishSequence.incrementAndGet() to deviceKey
         }
         publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, null, deviceKey) }
@@ -150,6 +170,7 @@ internal class TaskProgressWidgetStore(context: Context) {
         @Volatile private var generation = 0L
         private const val PREFERENCES = "dsh_mobile_task_progress_widget"
         const val KEY_SNAPSHOT = "snapshot"
+        private const val KEY_HISTORY = "replay_history"
         private const val KEY_SAVED_AT = "savedAt"
         private const val KEY_DEVICE = "device"
     }

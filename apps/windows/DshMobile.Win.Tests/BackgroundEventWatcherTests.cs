@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Threading;
 using Xunit;
 
@@ -111,9 +112,13 @@ public class BackgroundEventWatcherTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var loop = (Task)typeof(BackgroundEventWatcher).GetField("_loop",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(watcher)!;
+        var source = (CancellationTokenSource)typeof(BackgroundEventWatcher).GetField("_cts",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(watcher)!;
         watcher.Stop();
+        Assert.True(source.Token.IsCancellationRequested);
         response.SetException(new IOException("device_revoked"));
         await loop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Throws<ObjectDisposedException>(() => source.Token);
         Assert.Equal(0, revoked);
     }
 
@@ -199,6 +204,27 @@ public class BackgroundEventWatcherTests
         Assert.Equal("device_revoked", await reason.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
+    [Fact]
+    public async Task WatcherRenewIdentityMismatchStopsWithoutOpeningAnotherStream()
+    {
+        var calls = 0;
+        var reason = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new BackgroundEventWatcher(Device("a"), _ =>
+        {
+            var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+            var payload = $"{{\"instanceId\":\"other\",\"deviceId\":\"d1\",\"sessionToken\":\"st\",\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}}}";
+            return Task.FromResult(GatewayAuth.ParseSession(payload, "expected", false));
+        }, _ => { }, (_, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromException<Stream>(new IOException("HTTP/1.1 401 Unauthorized"));
+        });
+        watcher.Revoked += message => reason.TrySetResult(message);
+        watcher.Start("session");
+        Assert.Equal("auth instanceId mismatch", await reason.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, calls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -208,7 +234,7 @@ public class BackgroundEventWatcherTests
         var requests = 0;
         using var watcher = new BackgroundEventWatcher(Device("a"), _ => success
             ? Task.FromResult(Session)
-            : Task.FromException<NativeSession>(new IOException("renewal rejected")), _ => { },
+            : Task.FromException<NativeSession>(new IOException("HTTP 403 renewal rejected")), _ => { },
             (_, token, _) =>
             {
                 requests++;
@@ -219,9 +245,149 @@ public class BackgroundEventWatcherTests
             });
         watcher.Revoked += message => reason.SetResult(message);
         watcher.Start("expired-session");
-        Assert.Equal(success ? "device_revoked" : "renewal rejected",
+        Assert.Equal(success ? "device_revoked" : "HTTP 403 renewal rejected",
             await reason.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(success ? 2 : 1, requests);
+    }
+
+    [Theory]
+    [InlineData("connection reset")]
+    [InlineData("HTTP 503 service unavailable")]
+    public async Task RenewalNetworkFailureRetriesWithoutReportingRevocation(string failure)
+    {
+        var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var revoked = 0;
+        using var watcher = new BackgroundEventWatcher(Device("a"),
+            _ => Task.FromException<NativeSession>(new IOException(failure)), _ => { },
+            async (_, _, ct) =>
+            {
+                if (++calls == 1) throw new IOException("HTTP 401 authentication_failed");
+                retried.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new OperationCanceledException(ct);
+            });
+        watcher.Revoked += _ => revoked++;
+        watcher.Start("expired-session");
+        await retried.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        watcher.Stop();
+        Assert.Equal(0, revoked);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public Task RenewAsyncCapturesRelaySnapshotBeforeNetworkCall() => OnDispatcher(async dispatcher =>
+    {
+        var device = new SavedDevice
+        {
+            EndpointId = "a",
+            Hostname = "a.example",
+            DeviceId = "a",
+            RelayPolicy = "strict",
+            RelayUrls = ["https://relay-a.example.com/"],
+        };
+        device.SetDeviceToken("credential-a");
+        RelayUpdateSnapshot? captured = null;
+        var binding = new WatcherSessionBinding(device, dispatcher, () => true);
+
+        await binding.RenewAsync(
+            (target, _, _) =>
+            {
+                // Mutate on a later state transition while the HTTP renewal is in flight.
+                target.RelayUrls = ["https://relay-b.example.com/"];
+                return Task.FromResult(Session);
+            },
+            (_, _, snapshot) => captured = snapshot,
+            CancellationToken.None);
+
+        Assert.NotNull(captured);
+        Assert.Equal(["https://relay-a.example.com/"], captured!.RelayUrls);
+        Assert.Equal("strict", captured.RelayPolicy);
+    });
+
+    [Fact]
+    public async Task HeartbeatTimeoutReconnectsAndDeliversNotificationWithoutRevoking()
+    {
+        var calls = 0;
+        var revoked = 0;
+        var firstReadCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notified = new TaskCompletionSource<(string? Title, string? Body)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logs = new List<string>();
+        using var watcher = new BackgroundEventWatcher(Device("a"), _ => Task.FromResult(Session), logs.Add,
+            async (_, _, ct) =>
+            {
+                var attempt = Interlocked.Increment(ref calls);
+                if (attempt == 1)
+                    return new SilentStream(firstReadCanceled);
+                if (attempt == 2)
+                {
+                    var payload = "event: task-notify\ndata: {\"title\":\"ok\",\"body\":\"reconnected\"}\n\n";
+                    return new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload));
+                }
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new OperationCanceledException(ct);
+            })
+        {
+            HeartbeatReadTimeout = TimeSpan.FromMilliseconds(150),
+        };
+        watcher.Revoked += _ => Interlocked.Increment(ref revoked);
+        watcher.TaskNotified += (title, body) => notified.TrySetResult((title, body));
+        watcher.Start("session");
+
+        await firstReadCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var (title, body) = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        watcher.Stop();
+
+        Assert.Equal("ok", title);
+        Assert.Equal("reconnected", body);
+        Assert.Equal(0, revoked);
+        Assert.True(calls >= 2);
+        Assert.Contains(logs, line => line.Contains("heartbeat timed out", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("background events rejected: HTTP/1.1 401 Unauthorized", true)]
+    [InlineData("background events rejected: HTTP/1.1 403 Forbidden", true)]
+    [InlineData("HTTP 401 authentication_failed", true)]
+    [InlineData("HTTP 403 renewal rejected", true)]
+    [InlineData("401 authentication_failed", true)]
+    [InlineData("status: 401", true)]
+    [InlineData("status code 403", true)]
+    [InlineData("connection refused on 127.0.0.1:40123", false)]
+    [InlineData("reset after reading 4030 bytes", false)]
+    [InlineData("HTTP/1.1 503 Service Unavailable (401ms)", false)]
+    [InlineData("timeout waiting on port 403", false)]
+    public void IsAuthRejection_MatchesStatusTokensNotSubstrings(string message, bool expected)
+    {
+        Assert.Equal(expected, BackgroundEventWatcher.IsAuthRejection(new IOException(message)));
+    }
+
+    private sealed class SilentStream(TaskCompletionSource canceled) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+        }
     }
 
     private static async Task OnDispatcher(Func<Dispatcher, Task> work)

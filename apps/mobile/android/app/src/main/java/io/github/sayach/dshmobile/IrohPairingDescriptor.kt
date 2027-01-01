@@ -7,20 +7,50 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import org.json.JSONObject
 
+internal enum class IrohRelayPolicy(val wireName: String) {
+    CUSTOM_ONLY("custom-only"),
+    RELAY_ONLY("relay-only");
+
+    companion object {
+        fun parse(value: Any?): IrohRelayPolicy? = entries.firstOrNull { it.wireName == value }
+    }
+}
+
 /** Non-secret persisted routing metadata; it cannot authorize an unpaired HTTPS request. */
 internal data class IrohDeviceBinding(
     val endpointId: String,
     val localPort: Int,
     val relayUrls: List<String> = emptyList(),
+    val relayPolicy: IrohRelayPolicy? = null,
 ) {
     val origin: GatewayOrigin
         get() = GatewayOrigin.parse("https://${endpointId.take(32)}.${endpointId.drop(32)}.iroh.localhost:$localPort")
             ?: throw IOException("Invalid iroh device origin")
 
     fun isValid(): Boolean = HEX.matches(endpointId) && localPort in 1024..65535 &&
+        (relayPolicy == null || (relayUrls.isNotEmpty() && relayUrls.none(::isDefaultRelay))) &&
         relayUrls.size <= MAX_RELAYS && relayUrls == normalizeRelayUrls(relayUrls)
 
+    /** Authenticated sync may update nodes, but never the policy selected during pairing. */
+    fun withSyncedRelays(urls: List<String>?, policy: String? = null): IrohDeviceBinding {
+        if (urls == null) return this
+        if (relayPolicy != null) {
+            // A legacy response cannot attest that strict routing is still in effect.
+            if (policy != relayPolicy.wireName) return this
+        } else if (policy != null && policy != "mixed") return this
+        val normalized = normalizeRelayUrls(urls) ?: return this
+        return copy(relayUrls = normalized).takeIf { it.isValid() } ?: this
+    }
+
     companion object {
+        /** Strict descriptors cannot select public/default infrastructure as a custom relay. */
+        private fun isDefaultRelay(url: String): Boolean {
+            val host = runCatching { java.net.URI(url).host?.lowercase()?.trimEnd('.') }.getOrNull() ?: return true
+            return host == "relay.saya.work" || listOf("iroh.link", "n0.computer", "iroh.network").any {
+                host == it || host.endsWith(".$it")
+            }
+        }
+
         const val MAX_RELAYS = 8
         /** The encoded relay list has to fit the pairing descriptor. */
         const val MAX_RELAY_TOTAL_BYTES = 512
@@ -115,7 +145,10 @@ internal class IrohPairingDescriptor private constructor(
             val json = try { JSONObject(encoded) } catch (_: Exception) { reject() }
             val keys = json.keys().asSequence().toSet()
             val hasRelay = "relay" in keys
-            if (keys != FIELDS + (if (hasRelay) setOf("relay") else emptySet()) || KEY.findAll(encoded).count() != FIELDS.size + (if (hasRelay) 1 else 0)) reject()
+            if (keys - setOf("relay", "relayPolicy") != FIELDS || KEY.findAll(encoded).count() != keys.size) reject()
+            val relayPolicy = if ("relayPolicy" in keys) {
+                IrohRelayPolicy.parse(json.opt("relayPolicy")) ?: reject()
+            } else null
             if (integer(json.opt("version")) != 1L || json.opt("type") != "dsh-mobile-iroh-pairing") reject()
             val peer = json.opt("endpointId") as? String ?: reject()
             val port = integer(json.opt("localPort"))?.takeIf { it in 1024L..65535L }?.toInt() ?: reject()
@@ -125,7 +158,7 @@ internal class IrohPairingDescriptor private constructor(
                 val values = (0 until array.length()).map { array.opt(it) as? String ?: reject() }
                 IrohDeviceBinding.normalizeRelayUrls(values) ?: reject()
             } else emptyList()
-            val binding = IrohDeviceBinding(peer, port, relayUrls)
+            val binding = IrohDeviceBinding(peer, port, relayUrls, relayPolicy)
             if (!binding.isValid() || json.opt("origin") != binding.origin.serialized) reject()
             val code = (json.opt("irohCode") as? String)?.takeIf(CODE::matches) ?: reject()
             val token = (json.opt("gatewayToken") as? String)?.takeIf(TOKEN::matches) ?: reject()

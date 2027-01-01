@@ -117,21 +117,35 @@ Two distinct pins — do not conflate them:
   and that check must be run for such a change** — the fingerprints describe bytes
   that are already published.
 
-Relay semantics are two-stage, so neither stage may be stated as an absolute rule:
+Relay semantics span three historical baselines, so no single stage may be stated as an absolute rule:
 
-- The current sidecar is `0.1.0-alpha.3` (`IROH_VERSION` in
-  `src/iroh-component.ts`). The selected relay and n0 sit in the same pool and race by
-  measured round-trip time: there is no priority and no fallback between them.
-- `0.1.0-alpha.4` (source ready, needs a later sidecar): in `mode: 'official'` with a
-  sidecar at `0.1.0-alpha.4` or newer, the plugin additionally passes
-  `--relay-fallback-n0`. The official relay then hole-punches only, and a connection
-  through it that has not upgraded to a direct path within 10 seconds migrates
-  seamlessly back to n0 (`Wire::RelayMigrate`). **`custom` mode keeps the same-pool
-  race and does not fall back to n0 automatically.**
+- **Previous published pin — `0.1.0-alpha.3`** (kept for upgrade and backward-compat review; `minSidecarVersion: 0.1.0-alpha.3` for non-default relays).
+  The selected relay and n0 sit in the same pool and race by measured round-trip time:
+  there is no priority and no fallback between them.
+- **Skipped unpublished intermediate — `0.1.0-alpha.4`** (folded into `0.1.0-alpha.5`): in `mode: 'official'` with a sidecar
+  at `0.1.0-alpha.4` or newer, the plugin additionally passes `--relay-fallback-n0` and
+  sends in-place `network-change` stdin commands instead of restarting. The official
+  relay then hole-punches only, and a connection through it that has not upgraded to a
+  direct path within 10 seconds migrates back to n0 (`Wire::RelayMigrate`). **`custom`
+  mode keeps the same-pool race and does not fall back to n0 automatically.**
+- **Published pin — `0.1.0-alpha.5`** (`IROH_VERSION` in `src/iroh-component.ts`): adds strict `custom-only` and
+  `relay-only` policies (`StrictRoutes` in `native/iroh-core/src/relay_policy.rs`,
+  `--relay-policy`, and policy-specific ALPNs `dsh-mobile-iroh/1/custom-only` and
+  `dsh-mobile-iroh/1/relay-only` that cannot downgrade to legacy ALPNs), opt-in
+  `--relay-probes` diagnostics events, `ALPN_DRAIN` (`dsh-mobile-iroh/1-drain`) for
+  migration draining (new streams use the migrated connection while existing
+  old streams drain naturally), multi-relay failover with quarantine/backoff,
+  `phone-sim` stdin `network-change`, `confirmRePair` / `409 iroh_relay_repair_required`
+  for destructive strict-policy changes or node removals, backward-compatible
+  `X-DSH-Mobile-Iroh-Relay: 1` + `X-DSH-Mobile-Iroh-Relay-Policy: 1` capability headers
+  (with `X-DSH-Mobile-Iroh-Relay: 2` also accepted by the gateway), and keep-alive
+  hardening across the plugin, Android and Windows.
 
-A review must therefore not reject new code for mentioning an n0 fallback — it exists
-for the official relay from `0.1.0-alpha.4` — and must not assert that a fallback exists
-today, because the current sidecar has none.
+`0.1.0-alpha.5` is the published pin. A review must therefore not reject source code
+for retaining `0.1.0-alpha.3` upgrade/backward-compatibility handling or referencing
+the `0.1.0-alpha.4` intermediate baseline, and must not assert that real-device Wi-Fi↔5G
+verification, enterprise VPN packet captures, or live public Hong Kong relay fallback
+are already verified.
 
 ## 6. Public repository hygiene
 

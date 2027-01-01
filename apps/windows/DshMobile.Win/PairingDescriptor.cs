@@ -8,7 +8,7 @@ namespace DshMobile.Win;
 /// <summary>
 /// Strict parser for the dsh-mobile-iroh pairing QR payload.
 /// Mirrors src/iroh-pairing.ts and IrohPairingDescriptor.kt: exact flat field set with
-/// optional relay array, identity-derived origin, self-signed CA whose SHA-256 DER
+/// optional relay array and policy, identity-derived origin, self-signed CA whose SHA-256 DER
 /// fingerprint is instanceId.
 /// </summary>
 internal sealed record PairingDescriptor(
@@ -22,7 +22,8 @@ internal sealed record PairingDescriptor(
     byte[] CaDer,
     string InstanceId,
     long ExpiresAt,
-    string[]? RelayUrls = null)
+    string[]? RelayUrls = null,
+    string? RelayPolicy = null)
 {
     internal const int MaxBytes = 2200;
     internal const int MaxCaBytes = 1536;
@@ -36,6 +37,20 @@ internal sealed record PairingDescriptor(
         "version", "type", "endpointId", "origin", "localPort", "irohCode",
         "gatewayToken", "caCertificate", "instanceId", "expiresAt"
     ];
+
+    internal static void ValidateRelayPolicy(string? policy, string[]? relayUrls)
+    {
+        if (policy is null) return;
+        if (policy is not ("custom-only" or "relay-only") || relayUrls is not { Length: > 0 })
+            throw new FormatException("invalid relayPolicy or missing relay URLs");
+        foreach (var relay in relayUrls)
+        {
+            var host = new Uri(relay, UriKind.Absolute).Host.TrimEnd('.').ToLowerInvariant();
+            if (host == "relay.saya.work" || new[] { "iroh.link", "n0.computer", "iroh.network" }
+                .Any(domain => host == domain || host.EndsWith("." + domain, StringComparison.Ordinal)))
+                throw new FormatException("strict relayPolicy requires custom relay domains");
+        }
+    }
 
     /// <summary>Canonical https origins only; preserves order, deduplicates, bounded.</summary>
     internal static string[] NormalizeRelayUrls(IEnumerable<string> values)
@@ -161,7 +176,9 @@ internal sealed record PairingDescriptor(
 
         var props = doc.RootElement.EnumerateObject().ToList();
         var hasRelay = props.Any(p => p.Name == "relay");
+        var hasRelayPolicy = props.Any(p => p.Name == "relayPolicy");
         var expectedFields = hasRelay ? Fields.Append("relay").ToArray() : Fields;
+        if (hasRelayPolicy) expectedFields = expectedFields.Append("relayPolicy").ToArray();
         if (props.Count != expectedFields.Length ||
             !props.Select(p => p.Name).OrderBy(n => n).SequenceEqual(expectedFields.OrderBy(n => n)) ||
             props.Any(p => p.Value.ValueKind == JsonValueKind.Object ||
@@ -235,6 +252,9 @@ internal sealed record PairingDescriptor(
             relayUrls = NormalizeRelayUrls(relayElement.EnumerateArray().Select(item => item.GetString()!));
         }
 
-        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId, expiresAt, relayUrls);
+        var relayPolicy = hasRelayPolicy ? Str("relayPolicy") : null;
+        ValidateRelayPolicy(relayPolicy, relayUrls);
+        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId,
+            expiresAt, relayUrls, relayPolicy);
     }
 }

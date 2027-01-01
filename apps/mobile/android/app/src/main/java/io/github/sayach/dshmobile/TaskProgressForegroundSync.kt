@@ -275,11 +275,12 @@ internal object TaskProgressForegroundSync {
                             line.isEmpty() -> {
                                 if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty()) {
                                     val payload = data.toString()
+                                    val replay = isReplaySnapshotEvent(event)
                                     main.post {
                                         if (current !== subscription || subscription.cancelled) return@post
                                         if (!store.isCurrent(source)) { restartStaleSubscription(); return@post }
                                         if (BackgroundNotificationService.activeDevice(app)?.key == device.key) {
-                                            store.save(payload, source = source)
+                                            store.save(payload, source = source, replay = replay)
                                         }
                                     }
                                 }
@@ -443,6 +444,9 @@ internal object TaskProgressForegroundSync {
         }
     }
 }
+
+/** Returns true only for reconnect snapshot SSE frames that carry retained history. */
+internal fun isReplaySnapshotEvent(event: String): Boolean = event == "task-progress-snapshot"
 
 /** Defers preference-change work out of the synchronous SharedPreferences callback. */
 internal class TaskProgressChoiceRefresh(

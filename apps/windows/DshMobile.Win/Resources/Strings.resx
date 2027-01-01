@@ -637,6 +637,9 @@ cpolar 免费隧道每次重启都会换域名，保存的地址已经连不到�
     <value>连接超时。请确认电脑端网关正在运行、网络可达，然后重试。</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>此配对要求严格中继策略（--relay-policy）。请将客户端及 iroh 组件更新至支持该策略的版本。所需 iroh 版本为 {0} 或更高版本。</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>当前 iroh 组件版本不支持自定义中继（--relay-url）。
 
@@ -1020,7 +1023,7 @@ EndpointId：{0}
     <comment>Install failure: setup URL does not parse</comment>
   </data>
   <data name="Update_ChecksumFileMissing" xml:space="preserve">
-    <value>版本 {0} 缺少 SHA-256 校验文件，无法确认安装包完整性，已取消安装。请手动下载：{1}</value>
+    <value>版本 {0} 缺少 SHA-256 校验文件，无法确认安装包完整性。请手动下载：{1}</value>
     <comment>Install failure: release has no checksum asset</comment>
   </data>
   <data name="Update_TempDirFailed" xml:space="preserve">

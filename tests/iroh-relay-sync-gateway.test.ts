@@ -45,6 +45,7 @@ async function createConfig(): Promise<ResolvedGatewayConfig> {
 async function startGateway(
   config: ResolvedGatewayConfig,
   resolveIrohRelayUrls?: () => readonly string[],
+  resolveIrohRelayPolicy?: () => string,
 ): Promise<MobileAccessGateway> {
   const gateway = new MobileAccessGateway(
     config,
@@ -61,6 +62,7 @@ async function startGateway(
     undefined,
     undefined,
     resolveIrohRelayUrls,
+    resolveIrohRelayPolicy,
   )
   gateways.push(gateway)
   await gateway.start()
@@ -97,6 +99,31 @@ function stringField(body: Record<string, unknown>, field: string): string {
 }
 
 describe('iroh relay sync on native auth endpoints', () => {
+  it('sends the policy for version-two and v1+policy-header requests while keeping plain version-one unchanged', async () => {
+    const gateway = await startGateway(await createConfig(), () => ['https://relay.example.com/'], () => 'relay-only')
+    const opened = await gateway.access.openPairing()
+    const paired = await postNative(gateway, '/mobile-access/auth/native-pair', { token: opened.token }, { 'x-dsh-mobile-iroh-relay': '2' })
+    expect(paired.status).toBe(201)
+    expect(paired.body).toMatchObject({ irohRelay: ['https://relay.example.com/'], irohRelayPolicy: 'relay-only' })
+    const token = stringField(paired.body, 'deviceToken')
+    const v1 = await postNative(gateway, '/mobile-access/auth/native-probe', { deviceToken: token }, { 'x-dsh-mobile-iroh-relay': '1' })
+    expect(v1.body.irohRelay).toEqual(['https://relay.example.com/'])
+    expect(v1.body).not.toHaveProperty('irohRelayPolicy')
+    const v1WithPolicy = await postNative(gateway, '/mobile-access/auth/native-probe', { deviceToken: token }, {
+      'x-dsh-mobile-iroh-relay': '1',
+      'x-dsh-mobile-iroh-relay-policy': '1',
+    })
+    expect(v1WithPolicy.body.irohRelay).toEqual(['https://relay.example.com/'])
+    expect(v1WithPolicy.body.irohRelayPolicy).toBe('relay-only')
+    const v2 = await postNative(gateway, '/mobile-access/auth/native-probe', { deviceToken: token }, { 'x-dsh-mobile-iroh-relay': '2' })
+    expect(v2.body.irohRelay).toEqual(['https://relay.example.com/'])
+    expect(v2.body.irohRelayPolicy).toBe('relay-only')
+    const failed = await postNative(gateway, '/mobile-access/auth/native-probe', { deviceToken: 'invalid' }, { 'x-dsh-mobile-iroh-relay': '2' })
+    expect(failed.status).not.toBe(200)
+    expect(failed.body).not.toHaveProperty('irohRelay')
+    expect(failed.body).not.toHaveProperty('irohRelayPolicy')
+  })
+
   it('omits irohRelay without the opt-in header even when resolveIrohRelayUrls is set', async () => {
     const gateway = await startGateway(await createConfig(), () => [OFFICIAL_IROH_RELAY_URL])
     const opened = await gateway.access.openPairing()

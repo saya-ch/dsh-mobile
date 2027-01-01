@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.1.0-alpha.3",
+  "packageVersion": "0.1.0-alpha.5",
   "source": "src/iroh-component.ts IROH_COMPONENT_RELEASES['win32-x64']",
   "note": "The executable is NOT stored in this repository. It is fetched from downloadUrl, checked against bytes + sha256, and re-verified before every launch (SidecarProvisioner.cs).",
   "artifacts": {
     "win32-x64": {
       "file": "dsh-mobile-iroh-host-win32-x64.exe",
-      "bytes": 15151616,
-      "sha256": "86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b",
-      "downloadUrl": "https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-win32-x64.exe"
+      "bytes": 16056320,
+      "sha256": "fb1378f3c05d6b8b0119fcf2e1efc2c493cf12d82ae8ac152dc04ee139f0454d",
+      "downloadUrl": "https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/dsh-mobile-iroh-host-win32-x64.exe"
     }
   }
 }

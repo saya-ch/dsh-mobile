@@ -743,7 +743,10 @@ dependencies = [
  "clap",
  "dirs",
  "dsh-mobile-iroh-core",
+ "futures-util",
  "iroh",
+ "iroh-relay",
+ "noq",
  "rand 0.9.5",
  "rcgen",
  "serde",
@@ -752,6 +755,7 @@ dependencies = [
  "sys-locale",
  "time",
  "tokio",
+ "tokio-rustls",
  "x509-parser",
 ]
 

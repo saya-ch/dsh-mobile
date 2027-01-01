@@ -34,7 +34,7 @@ pub fn detect_sleep_jump(
 
 /// Watches for wall-clock jumps indicative of system sleep/wake and notifies
 /// the endpoint to refresh its network state.
-pub async fn watch_sleep(endpoint: Endpoint) {
+pub async fn watch_sleep(endpoint: Endpoint, reprobe: Option<tokio::sync::watch::Sender<u64>>) {
     let mut last_wall = SystemTime::now();
     let mut last_mono = Instant::now();
     loop {
@@ -49,7 +49,13 @@ pub async fn watch_sleep(endpoint: Endpoint) {
         last_wall = now_wall;
         last_mono = now_mono;
         if detect_sleep_jump(wall_elapsed, mono_elapsed, POLL_INTERVAL, JUMP_THRESHOLD) {
+            if let Ok(dns) = endpoint.dns_resolver() {
+                dns.reset();
+            }
             endpoint.network_change().await;
+            if let Some(ref tx) = reprobe {
+                tx.send_modify(|v| *v = v.wrapping_add(1));
+            }
         }
     }
 }

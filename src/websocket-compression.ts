@@ -49,6 +49,7 @@ function forwardableClose(code: number): boolean {
  * @param upstreamCookie - gateway's signed upstream cookie; browser cookies are discarded.
  * @param options - resolved message, queue, and compression limits.
  * @param handshakeTimeoutMs - maximum handshake and close-handshake duration.
+ * @param heartbeatIntervalMs - client ping interval in milliseconds after acceptance.
  * @returns the close handle after both HTTP upgrades are accepted, or rejection before acceptance.
  */
 export function bridgeCompressedWebSocket(
@@ -60,6 +61,7 @@ export function bridgeCompressedWebSocket(
   upstreamCookie: string | undefined,
   options: Readonly<WebSocketCompressionOptions>,
   handshakeTimeoutMs: number,
+  heartbeatIntervalMs = 25_000,
 ): Promise<CompressedWebSocketBridge> {
   return new Promise((resolve, reject) => {
     let incoming: WebSocket | undefined
@@ -68,15 +70,24 @@ export function bridgeCompressedWebSocket(
     let accepted = false
     let stopped = false
     let closing = false
+    let missedPongs = 0
     let closeTimer: NodeJS.Timeout | undefined
+    let heartbeatTimer: NodeJS.Timeout | undefined
     const handshakeTimer = setTimeout(() => { stop(new Error('WebSocket bridge handshake timed out')) }, handshakeTimeoutMs)
     handshakeTimer.unref()
 
+    const clearHeartbeat = (): void => {
+      if (heartbeatTimer !== undefined) {
+        clearInterval(heartbeatTimer)
+        heartbeatTimer = undefined
+      }
+    }
     const stop = (error: Error): void => {
       if (stopped) return
       stopped = true
       clearTimeout(handshakeTimer)
       clearTimeout(closeTimer)
+      clearHeartbeat()
       if (!accepted) reject(error)
       incoming?.terminate()
       outgoing?.terminate()
@@ -93,6 +104,7 @@ export function bridgeCompressedWebSocket(
       if (!accepted) { stop(new Error(reason)); return }
       if (stopped || closing) return
       closing = true
+      clearHeartbeat()
       incoming?.resume()
       outgoing?.resume()
       for (const socket of [incoming, outgoing]) {
@@ -148,6 +160,7 @@ export function bridgeCompressedWebSocket(
           return
         }
         closing = true
+        clearHeartbeat()
         destination.resume()
         if (destination.readyState === WebSocket.OPEN) {
           if (code === 1005) destination.close()
@@ -207,10 +220,30 @@ export function bridgeCompressedWebSocket(
             incoming = socket
             incoming.on('error', wsError)
             incoming.once('close', finish)
+            const resetHeartbeat = (): void => { missedPongs = 0 }
+            incoming.on('pong', resetHeartbeat)
+            incoming.on('message', resetHeartbeat)
+            incoming.on('ping', resetHeartbeat)
             attachRelay(incoming, outgoing!)
             attachRelay(outgoing!, incoming)
             accepted = true
             clearTimeout(handshakeTimer)
+            if (heartbeatIntervalMs > 0) {
+              heartbeatTimer = setInterval(() => {
+                if (stopped || closing || incoming?.readyState !== WebSocket.OPEN) return
+                if (incoming.isPaused) {
+                  missedPongs = 0
+                  return
+                }
+                missedPongs += 1
+                if (missedPongs >= 2) {
+                  stop(new Error('WebSocket client heartbeat timed out'))
+                  return
+                }
+                incoming.ping(undefined, undefined, error => { if (error != null) wsError(error) })
+              }, heartbeatIntervalMs)
+              heartbeatTimer.unref()
+            }
             incoming.resume()
             resolve({ close: beginClose })
           })

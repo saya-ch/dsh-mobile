@@ -400,7 +400,7 @@ async function withControl(browser, name, options, run) {
         effect: effect => { const dispose = effect(); if (typeof dispose === 'function') cleanup.push(dispose) },
         get: () => undefined,
         slots: {
-          inject: (_name, install) => install(),
+          inject: (name, install) => name === 'settings.section' ? () => {} : install(),
           register: (metadata, render) => {
             let node
             if (metadata.name === 'sidebar.footer.action' && metadata.id === 'dsh-mobile') {
