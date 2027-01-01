@@ -4,13 +4,20 @@
 
 ## Unreleased
 
+## Android 0.8.20 - 2027-01-01
+
+### Android 客户端（`android-v*` 通道）
+
+- 前台 SSE 重连快照（`task-progress-snapshot`）与 HTTP 轮询（`GET /mobile-access/tasks`）在保存快照时也标记 `replay = true` 以写入 `replay_history`，与后台 SSE 行为一致，避免冷启动、清空缓存或切换设备后将保留的已完成任务误报为新完成提醒。
+- 更正 Android 0.8.19 更新说明：`TaskProgressLiveUpdate` 与后台任务提醒通过共用按设备与轮次隔离的完成记录和通知 tag（配合 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`）协同去重，而非在 `TaskProgressLiveUpdate` 中直接抑制 `DONE`。
+
 ## Android 0.8.19 - 2027-01-01
 
 ### Android 客户端（`android-v*` 通道）
 
 - 在主线程串行发布完成提醒并记录交付凭证；已有前次尝试快照时，重连仅收到完成快照也能补报。普通关闭后台提醒会保留有界历史。旧 `task-notify` 不含尝试时间，缓存被清后无法区分从未观察到的新重试与重复事件；HyperOS 和手表实测仍待完成。
 - 普通任务释放共用执行器时唤醒最新的网络探测，避免最后一次网络变更一直停留在待执行槽中。
-- 后台任务提醒启用时改为单点发送完成通知：`TaskProgressLiveUpdate` 将 `DONE` 交给后台提醒发布器（保留 `FAILED`/`CANCELLED`），并应用 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`、记录后台完成状态以免后续轮询或关闭提醒时重复发送。Android 设置新增 **通用任务提醒文本** 隐私选项（[#629](https://github.com/saya-ch/dsh-mobile/issues/629)，由 `@pufpaf415-coder` 报告）。
+- `TaskProgressLiveUpdate` 与后台任务提醒共用按设备与轮次隔离的完成记录和通知 tag（配合 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`），在重连仅收到进度快照而无 `task-notify` 重放时仍可补报 `DONE`，并避免后续轮询或关闭提醒时重复通知。Android 设置新增 **通用任务提醒文本** 隐私选项（[#629](https://github.com/saya-ch/dsh-mobile/issues/629)，由 `@pufpaf415-coder` 报告）。
 - 新增有界原地 QUIC 自愈、响应 `home_relay_status` 变化、清理失效传输载体、处理 `onLinkPropertiesChanged`，并修复 `LatestProbeScheduler` 取消与合并逻辑。
 
 ## Windows 0.1.11 - 2027-01-01

@@ -4,13 +4,20 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## Android 0.8.20 - 2027-01-01
+
+### Android App (`android-v*` track)
+
+- Record retained completed tasks in `replay_history` when reconnect snapshots arrive via foreground SSE (`task-progress-snapshot`) or HTTP polling (`GET /mobile-access/tasks`) instead of only via the background SSE stream, preventing duplicate completion alerts after a cold start, store clear, or device switch.
+- Clarify the Android 0.8.19 release notes: `TaskProgressLiveUpdate` and background task reminders coordinate completion alerts through the shared per-device/per-turn record and notification tag (`setOnlyAlertOnce(true)` and `VISIBILITY_PRIVATE`) rather than suppressing `DONE` delivery from `TaskProgressLiveUpdate`.
+
 ## Android 0.8.19 - 2027-01-01
 
 ### Android App (`android-v*` track)
 
 - Serialize completion delivery and its receipt on the main thread. Recover completion reminders from a reconnect snapshot when a previous attempt was observed, and retain bounded history across ordinary background-reminder disable. Legacy `task-notify` events without attempt timestamps still cannot distinguish an unseen retry from a duplicate after cache eviction; real HyperOS/watch verification remains pending.
 - Wake the latest deferred network probe when ordinary work releases the shared executor instead of leaving the last network event stalled.
-- Use a single completion publisher when Background task reminders are active: `TaskProgressLiveUpdate` yields `DONE` delivery while preserving `FAILED`/`CANCELLED`, applies `setOnlyAlertOnce(true)` and `VISIBILITY_PRIVATE`, and records background completion so later polls or disabling reminders do not repost. Add the **Generic task reminders** privacy option in Android Settings ([#629](https://github.com/saya-ch/dsh-mobile/issues/629), reported by `@pufpaf415-coder`).
+- Coordinate completion delivery across `TaskProgressLiveUpdate` and background task reminders through the shared per-device/per-turn completion record and notification tag (`setOnlyAlertOnce(true)` and `VISIBILITY_PRIVATE`), preserving `DONE` recovery from reconnect snapshots when no `task-notify` replay arrives, and avoiding duplicate alerts on later polls or after disabling reminders. Add the **Generic task reminders** privacy option in Android Settings ([#629](https://github.com/saya-ch/dsh-mobile/issues/629), reported by `@pufpaf415-coder`).
 - Add bounded in-place QUIC self-healing, react to `home_relay_status` changes, tear down dead carriers, handle `onLinkPropertiesChanged`, and fix `LatestProbeScheduler` cancellation/coalescing.
 
 ## Windows 0.1.11 - 2027-01-01
