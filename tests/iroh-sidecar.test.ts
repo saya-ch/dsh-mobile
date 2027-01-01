@@ -4,6 +4,16 @@ import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget } from '../
 const ENDPOINT = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
 describe('iroh sidecar protocol', () => {
+  it('bounds per-relay diagnostic events and rejects unrecognised statuses', () => {
+    const probe = { url: 'https://relay.example.com/', https: 'ok', qad: 'disabled', selected: false }
+    const event = { version: 1, type: 'relay-probes', probes: [probe] }
+    expect(decodeIrohEvent(JSON.stringify(event))).toEqual(event)
+    for (const patch of [{ https: 'unknown' }, { qad: 'unknown' }, { selected: 1 }, { extra: 1 }]) {
+      expect(() => decodeIrohEvent(JSON.stringify({ ...event, probes: [{ ...probe, ...patch }] }))).toThrow()
+    }
+    expect(() => decodeIrohEvent(JSON.stringify({ ...event, probes: Array(9).fill(probe) }))).toThrow()
+  })
+
   it('validates loopback proxy targets only', () => {
     expect(validateIrohProxyTarget('http://127.0.0.1:3443/')).toBe('http://127.0.0.1:3443')
     expect(validateIrohProxyTarget('https://[::1]:3443/')).toBe('https://[::1]:3443')

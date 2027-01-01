@@ -103,6 +103,58 @@ class TaskProgressLiveUpdateQueueTest {
     }
 
     @Test
+    fun reconnectSnapshotAndDelayedAnnouncementsDeliverOneRecordAndFailedPostRetries() {
+        val terminalQueue = TaskProgressLiveUpdateQueue(
+            Executor { worker.add(it) }, Executor { main.add(it) }, retainAll = true,
+        )
+        val running = WidgetTask("s", null, "Private title", WidgetTaskState.RUNNING, null, 1, 1, 100L, 102L)
+        val done = running.copy(state = WidgetTaskState.DONE, updatedAt = 105L)
+        val previous = WidgetProgress(102L, listOf(running))
+        var state: String? = null
+        var attempt = -1L
+        var posts = 0
+        fun snapshot(fail: Boolean = false) = terminalQueue.submit {
+            Runnable {
+                if (!BackgroundTaskNotification.isHistoricalReplay(done, previous) &&
+                    !(state != null && BackgroundTaskNotification.alreadyDelivered(done, state, attempt, -1L)) && !fail
+                ) {
+                    posts++
+                    state = BackgroundTaskNotification.completionToken(done)
+                    attempt = done.startedAt
+                }
+            }
+        }
+        fun announcement() = terminalQueue.submit {
+            Runnable {
+                val decision = BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                    "lan:a", done, state != null, state, attempt, 105L, -1L,
+                )
+                if (decision is BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write) {
+                    posts++
+                    state = decision.token
+                    attempt = decision.attempt
+                }
+            }
+        }
+        snapshot(fail = true)
+        repeat(1) { worker.remove().run(); main.remove().run() }
+        assertEquals(0, posts)
+        assertEquals(null, state)
+        assertEquals(-1L, attempt)
+        // Reconnect has only a progress snapshot; no task-notify replay is needed.
+        snapshot()
+        repeat(1) { worker.remove().run(); main.remove().run() }
+        assertEquals(1, posts)
+        assertEquals("DONE:100", state)
+        assertEquals(100L, attempt)
+        announcement()
+        snapshot()
+        announcement()
+        repeat(3) { worker.remove().run(); main.remove().run() }
+        assertEquals(1, posts)
+    }
+
+    @Test
     fun acceptedTerminalDeliveryDoesNotDependOnRenderOrLatestSnapshotPublication() {
         val live = File("src/main/java/io/github/sayach/dshmobile/TaskProgressLiveUpdate.kt").readText()
         val store = File("src/main/java/io/github/sayach/dshmobile/TaskProgressWidgetStore.kt").readText()
@@ -122,8 +174,25 @@ class TaskProgressLiveUpdateQueueTest {
         assertFalse("late A must not withdraw B", post.contains("manager.cancel(previousKey"))
         assertTrue(post.contains("TaskNotificationPublisher.ensureChannel(context, manager)"))
         assertTrue(post.indexOf("TaskNotificationPublisher.ensureChannel(context, manager)") < post.indexOf("if (!TaskNotificationPublisher.canPost(context)) return"))
+        assertTrue(live.contains("internal fun deliverBackgroundCompletion("))
+        val recordBackground = live.substringAfter("internal fun deliverBackgroundCompletion(").substringBefore("private fun postCompletion(")
+        assertTrue(recordBackground.contains("if (deviceKey.isEmpty()) return"))
+        assertTrue(recordBackground.contains("val epoch = completionGeneration"))
+        assertTrue(recordBackground.contains("if (epoch != completionGeneration || !store.isGenerationCurrent(source)) return@Runnable"))
+        assertTrue(recordBackground.contains("mainHandler.post(work)"))
+        assertTrue(recordBackground.contains("loadSnapshot()"))
+        assertTrue(recordBackground.contains("BackgroundTaskNotification.decideBackgroundCompletionRecord("))
+        assertTrue(recordBackground.contains("legacy_completion"))
+        assertTrue(recordBackground.contains("KEY_COMPLETION_STATE"))
+        assertTrue(recordBackground.contains("if (!post()) return@Runnable"))
+        assertTrue(recordBackground.indexOf("if (!post()) return@Runnable") < recordBackground.indexOf("prefs.edit().apply"))
+        assertTrue(terminal.contains("store.isHistorical(task,"))
+        assertTrue(store.contains("fun clear(forgetHistory: Boolean = true)"))
+        assertTrue(store.contains("if (forgetHistory) remove(KEY_HISTORY)"))
+        assertFalse("recordBackgroundCompletion must not touch publishedCompletions", recordBackground.contains("publishedCompletions"))
         val service = File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
         assertTrue(service.contains("mainHandler.post { foregroundQueue.cancel() }"))
+        assertTrue(service.contains("TaskProgressWidgetStore(context).clear(forgetHistory = forgetCompletion)"))
         assertTrue(store.contains("TaskProgressLiveUpdate.recordRetryAttempt(app, TaskProgressWidgetModel.parse(merged), selected?.key)"))
         val publish = terminal.substringAfter("// Revalidate on a worker")
         for (forbidden in listOf("activeDevice(", "store.load(", "store.isCurrent(", "TaskCompletionReadStore("))

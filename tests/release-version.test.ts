@@ -76,6 +76,23 @@ describe('README release links', () => {
     ...overrides,
   })
 
+  it('checks fixed asset names and independently versioned Funnel archives against their owning tracks', async () => {
+    const base = 'https://github.com/saya-ch/dsh-mobile/releases/download'
+    const plugin = `${base}/v${version}`
+    const manifest = JSON.stringify({ version, optionalDependencies: { 'dsh-mobile-funnel-win32-x64': '0.9.0' } })
+    const links = [
+      `${plugin}/dsh-mobile-plugin.sha256`,
+      `${plugin}/dsh-mobile-npm-sbom.cdx.json`,
+      `${plugin}/dsh-mobile-funnel-go-modules.txt`,
+      `${plugin}/dsh-mobile-funnel-win32-x64-0.9.0.tgz`,
+      `${base}/android-v0.8.18/dsh-mobile-android-release.json`,
+    ]
+    const current = await checkLinks({ 'package.json': manifest, 'README.md': links.join('\n') })
+    expect(current.status, current.output).toBe(0)
+    const stale = await checkLinks({ 'package.json': manifest, 'README.md': links.join('\n').replace('0.9.0.tgz', '0.9.1.tgz') })
+    expect(stale.status).not.toBe(0)
+  })
+
   it('accepts independent releases, including an Android APK on its historical v tag', async () => {
     const current = await checkLinks()
     expect(current.status, current.output).toBe(0)

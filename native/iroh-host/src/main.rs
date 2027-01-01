@@ -11,17 +11,18 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use clap::{Parser, Subcommand};
 use dsh_mobile_iroh_core::{
-    create_private_directory, decode_wire, encode_wire, is_configured_relay, is_default_n0_relay,
-    open_private_lock_file, pair_fail_text, parse_n0_fallback_relay_url, read_line_bounded,
-    read_private_file, validate_device_name, write_line, write_private, Wire, ALPN, ALPN_V1,
-    MAX_UNPAIRED_LINE, PAIR_BAD_CODE, PAIR_DEVICE_LIMIT, PAIR_EXPIRED, PAIR_NO_WINDOW,
-    PAIR_TOO_MANY_ATTEMPTS,
+    allow_incoming, create_private_directory, decode_wire, encode_wire, is_configured_relay,
+    is_default_n0_relay, open_private_lock_file, pair_fail_text, parse_n0_fallback_relay_url,
+    policy_alpn, read_line_bounded, read_private_file, relay_builder, validate_device_name,
+    write_line, write_private, RelayPolicy, Wire, ALPN, ALPN_V1, MAX_UNPAIRED_LINE, PAIR_BAD_CODE,
+    PAIR_DEVICE_LIMIT, PAIR_EXPIRED, PAIR_NO_WINDOW, PAIR_TOO_MANY_ATTEMPTS,
 };
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
@@ -32,6 +33,9 @@ use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+// Only the fallback endpoint accepts this ALPN. A normal reconnect must still
+// replace the previous session, even if both connections use the same identity.
+const ALPN_DRAIN: &[u8] = b"dsh-mobile-iroh/1-drain";
 const STDIO_VERSION: u8 = 1;
 const MAX_STDIN_LINE: usize = 16 * 1024;
 const MAX_STORE_BYTES: usize = 128 * 1024;
@@ -76,10 +80,16 @@ enum Command {
         /// Optional relay URL; repeat for several. Defaults to n0 relays.
         #[arg(long = "relay-url", action = clap::ArgAction::Append)]
         relay_url: Vec<String>,
+        #[arg(long, default_value = "mixed")]
+        relay_policy: RelayPolicy,
         /// Report a recovery event after a reported unreachable relay set
         /// recovers. The plugin opts in only when it can handle the event.
         #[arg(long)]
         relay_recovery: bool,
+        /// Emit independent relay diagnostic probe events. The plugin opts in
+        /// only when it can handle `relay-probes` stdout events.
+        #[arg(long)]
+        relay_probes: bool,
         /// Lazily stand up a pure-n0 fallback endpoint and migrate ALPN v1
         /// peers that remain on a configured punch-only relay.
         #[arg(long)]
@@ -104,6 +114,8 @@ enum Command {
         /// Optional relay URL; repeat for several. Defaults to n0 relays.
         #[arg(long = "relay-url", action = clap::ArgAction::Append)]
         relay_url: Vec<String>,
+        #[arg(long, default_value = "mixed")]
+        relay_policy: RelayPolicy,
     },
     Id {
         #[arg(long)]
@@ -304,6 +316,9 @@ enum PluginOut {
     },
     /// The reported unreachable relay set recovered; carries no payload.
     RelayRecovered,
+    RelayProbes {
+        probes: Vec<relay_probe::RelayDiagnostic>,
+    },
     Stopped,
     ProxyReady {
         origin: String,
@@ -331,6 +346,15 @@ struct PairedDevice {
     id: String,
     name: String,
     paired_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_policy: Option<String>,
+}
+
+fn connection_policy(conn: &Connection) -> Option<String> {
+    [RelayPolicy::CustomOnly, RelayPolicy::RelayOnly]
+        .into_iter()
+        .find(|policy| conn.alpn() == policy_alpn(*policy))
+        .map(|policy| policy.as_str().to_string())
 }
 
 #[derive(Serialize)]
@@ -350,6 +374,18 @@ struct PairingWindow {
 struct PeerConn {
     generation: u64,
     conn: Connection,
+    migration_offered: Arc<AtomicBool>,
+    // At most one previous generation can drain for an authenticated peer.
+    draining: Option<Box<PeerConn>>,
+}
+
+impl PeerConn {
+    fn close(self, code: u8, reason: &'static [u8]) {
+        self.conn.close(code.into(), reason);
+        if let Some(old) = self.draining {
+            old.conn.close(code.into(), reason);
+        }
+    }
 }
 
 struct HostState {
@@ -431,6 +467,13 @@ fn load_store(path: &Path) -> Result<PairedStore> {
             bail!("stored peer id is duplicate or not canonical");
         }
         validate_device_name(&device.name)?;
+        if device
+            .relay_policy
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "custom-only" | "relay-only"))
+        {
+            bail!("stored relay policy is invalid");
+        }
         if !device.paired_at.starts_with("unix:")
             || device.paired_at.len() > 32
             || device.paired_at[5..].parse::<u64>().is_err()
@@ -508,6 +551,25 @@ async fn make_endpoint(
     Ok(builder
         .secret_key(secret)
         .alpns(vec![ALPN_V1.to_vec(), ALPN.to_vec()])
+        .bind()
+        .await?)
+}
+
+async fn make_policy_endpoint(
+    secret: iroh::SecretKey,
+    local_only: bool,
+    urls: &[String],
+    policy: RelayPolicy,
+) -> Result<Endpoint> {
+    if policy == RelayPolicy::Mixed {
+        return make_endpoint(secret, local_only, urls).await;
+    }
+    if local_only {
+        bail!("strict relay policy cannot be local-only");
+    }
+    Ok(relay_builder(urls, policy)?
+        .secret_key(secret)
+        .alpns(vec![policy_alpn(policy).to_vec()])
         .bind()
         .await?)
 }
@@ -594,7 +656,7 @@ impl FallbackN0 {
                         Endpoint::builder(presets::Minimal)
                             .relay_mode(iroh::RelayMode::Default)
                             .secret_key(self.secret.clone())
-                            .alpns(vec![ALPN_V1.to_vec(), ALPN.to_vec()])
+                            .alpns(vec![ALPN_DRAIN.to_vec(), ALPN_V1.to_vec(), ALPN.to_vec()])
                             .bind()
                             .await
                             .ok()?,
@@ -644,7 +706,8 @@ impl FallbackN0 {
                                 handlers.abort_all();
                                 while handlers.join_next().await.is_some() {}
                             });
-                            let sleep_task = tokio::spawn(sleep_watch::watch_sleep(ep.clone()));
+                            let sleep_task =
+                                tokio::spawn(sleep_watch::watch_sleep(ep.clone(), None));
                             guard.slot = Some(FallbackSlot {
                                 endpoint: ep.clone(),
                                 accept_task,
@@ -677,6 +740,9 @@ impl FallbackN0 {
             .as_ref()
             .map(|slot| slot.endpoint.clone());
         if let Some(ep) = ep {
+            if let Ok(dns) = ep.dns_resolver() {
+                dns.reset();
+            }
             ep.network_change().await;
         }
     }
@@ -783,7 +849,9 @@ async fn main() -> Result<()> {
             local_only,
             relay_url,
             relay_recovery,
+            relay_probes,
             relay_fallback_n0,
+            relay_policy,
         } => {
             host_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh")),
@@ -792,7 +860,9 @@ async fn main() -> Result<()> {
                 local_only,
                 effective_relay_urls(relay_url),
                 relay_recovery,
+                relay_probes,
                 relay_fallback_n0,
+                relay_policy,
             )
             .await?
         }
@@ -805,6 +875,7 @@ async fn main() -> Result<()> {
             proxy_listen,
             local_only,
             relay_url,
+            relay_policy,
         } => {
             phone_sim_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh-phone-sim")),
@@ -815,6 +886,7 @@ async fn main() -> Result<()> {
                 proxy_listen,
                 local_only,
                 effective_relay_urls(relay_url),
+                relay_policy,
             )
             .await?
         }
@@ -822,6 +894,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn host_main(
     data_dir: PathBuf,
     pair: bool,
@@ -829,7 +902,9 @@ async fn host_main(
     local_only: bool,
     relay_urls: Vec<String>,
     relay_recovery: bool,
+    relay_probes: bool,
     relay_fallback_n0: bool,
+    relay_policy: RelayPolicy,
 ) -> Result<()> {
     let proxy_target = proxy_target
         .map(|target| check_loopback(target, false))
@@ -857,7 +932,8 @@ async fn host_main(
         .iter()
         .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
         .collect();
-    let endpoint = make_endpoint(secret.clone(), local_only, &configured).await?;
+    let endpoint =
+        make_policy_endpoint(secret.clone(), local_only, &configured, relay_policy).await?;
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut state = HostState {
         store_path,
@@ -892,16 +968,45 @@ async fn host_main(
             relay_recovery,
         )))
     };
+    let (diagnostic_reprobe, receiver) = tokio::sync::watch::channel(0u64);
+    let diagnostic_watch = if local_only || configured.is_empty() {
+        None
+    } else {
+        let map = if relay_policy == RelayPolicy::Mixed {
+            dsh_mobile_iroh_core::relay_mode_from_urls(&configured)?
+                .unwrap()
+                .relay_map()
+                .clone()
+        } else {
+            iroh::RelayMap::try_from_iter(configured.iter().map(String::as_str))?
+        };
+        Some(tokio::spawn(relay_probe::watch_diagnostics(
+            endpoint.clone(),
+            configured.clone(),
+            map,
+            relay_policy == RelayPolicy::RelayOnly,
+            relay_policy == RelayPolicy::Mixed && !relay_fallback_n0,
+            relay_probes,
+            receiver,
+        )))
+    };
     let sleep_watch = if local_only {
         None
     } else {
-        Some(tokio::spawn(sleep_watch::watch_sleep(endpoint.clone())))
+        Some(tokio::spawn(sleep_watch::watch_sleep(
+            endpoint.clone(),
+            Some(diagnostic_reprobe.clone()),
+        )))
     };
     let state = Arc::new(Mutex::new(state));
     let mut handlers = JoinSet::new();
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let streams = Arc::new(Semaphore::new(MAX_GLOBAL_PROXY_STREAMS));
-    let fallback_n0 = if relay_fallback_n0 && !local_only && !configured_relay_urls.is_empty() {
+    let fallback_n0 = if relay_policy == RelayPolicy::Mixed
+        && relay_fallback_n0
+        && !local_only
+        && !configured_relay_urls.is_empty()
+    {
         Some(Arc::new(FallbackN0::new(
             secret,
             configured_relay_urls,
@@ -917,6 +1022,7 @@ async fn host_main(
         state.clone(),
         Some(endpoint.clone()),
         fallback_n0.clone(),
+        Some(diagnostic_reprobe.clone()),
     ));
     let failure = loop {
         tokio::select! {
@@ -928,6 +1034,7 @@ async fn host_main(
             }
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break None; };
+                if !allow_incoming(&incoming, &configured, relay_policy) { incoming.refuse(); continue; }
                 let Ok(permit) = connections.clone().try_acquire_owned() else { incoming.refuse(); continue; };
                 let state = state.clone();
                 let streams = streams.clone();
@@ -943,7 +1050,7 @@ async fn host_main(
         let mut state = state.lock().await;
         state.pairing = None;
         for (_, peer) in state.conns.drain() {
-            peer.conn.close(0u8.into(), b"host stopped");
+            peer.close(0, b"host stopped");
         }
     }
     endpoint.close().await;
@@ -958,6 +1065,11 @@ async fn host_main(
     if let Some(watch) = sleep_watch {
         watch.abort();
     }
+    drop(diagnostic_reprobe);
+    if let Some(watch) = diagnostic_watch {
+        watch.abort();
+        let _ = watch.await;
+    }
     emit(&PluginOut::Stopped);
     if let Some(error) = failure {
         return Err(error);
@@ -970,6 +1082,7 @@ async fn stdin_loop<R: AsyncRead + Unpin>(
     state: Arc<Mutex<HostState>>,
     endpoint: Option<Endpoint>,
     fallback: Option<Arc<FallbackN0>>,
+    reprobe: Option<watch::Sender<u64>>,
 ) -> Result<()> {
     loop {
         // Keep no more than one bounded line; EOF at a line boundary is normal shutdown.
@@ -992,10 +1105,16 @@ async fn stdin_loop<R: AsyncRead + Unpin>(
         };
         if matches!(command, PluginIn::NetworkChange) {
             if let Some(ref endpoint) = endpoint {
+                if let Ok(dns) = endpoint.dns_resolver() {
+                    dns.reset();
+                }
                 endpoint.network_change().await;
             }
             if let Some(ref fallback) = fallback {
                 fallback.network_change().await;
+            }
+            if let Some(ref reprobe) = reprobe {
+                reprobe.send_modify(|v| *v = v.wrapping_add(1));
             }
             continue;
         }
@@ -1013,7 +1132,7 @@ async fn stdin_loop<R: AsyncRead + Unpin>(
                 save_store(&state.store_path, &next).context("cannot persist device revocation")?;
                 state.store = next;
                 if let Some(peer) = state.conns.remove(&id) {
-                    peer.conn.close(1u8.into(), b"revoked");
+                    peer.close(1, b"revoked");
                 }
                 emit(&PluginOut::Devices {
                     devices: device_views(&state),
@@ -1041,25 +1160,41 @@ async fn handle_phone(
         &conn,
         &remote,
         authorized.control,
+        authorized.migration_offered,
         target,
         global_streams,
         fallback,
     )
     .await;
     let mut state = state.lock().await;
-    if state
-        .conns
-        .get(&remote)
-        .is_some_and(|peer| peer.generation == generation)
-    {
-        state.conns.remove(&remote);
-        emit(&PluginOut::PeerDisconnected { peer: remote });
+    if let Some(peer) = state.conns.get_mut(&remote) {
+        if peer.generation == generation {
+            // The fallback may disappear before the client receives HelloOk.
+            // Keep the original session registered until it actually closes.
+            if let Some(old) = peer
+                .draining
+                .take()
+                .filter(|old| old.conn.close_reason().is_none())
+            {
+                *peer = *old;
+            } else {
+                state.conns.remove(&remote);
+                emit(&PluginOut::PeerDisconnected { peer: remote });
+            }
+        } else if peer
+            .draining
+            .as_ref()
+            .is_some_and(|old| old.generation == generation)
+        {
+            peer.draining = None;
+        }
     }
     result
 }
 
 struct AuthorizedPeer {
     generation: u64,
+    migration_offered: Arc<AtomicBool>,
     control: (iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
 }
 
@@ -1080,8 +1215,28 @@ async fn authorize(
     let message = decode_wire(&first)?;
     let mut state = state.lock().await;
     let paired = state.store.devices.iter().any(|device| device.id == remote);
+    let relay_policy = connection_policy(conn);
+    let migrating = conn.alpn() == ALPN_DRAIN;
+    if migrating
+        && (!matches!(message, Wire::Hello { .. })
+            || !state.conns.get(remote).is_some_and(|peer| {
+                peer.conn.alpn() == ALPN_V1
+                    && peer.conn.close_reason().is_none()
+                    && peer.migration_offered.load(Ordering::Acquire)
+            }))
+    {
+        bail!("fallback connection requires a pending relay migration");
+    }
     let (name, ack) = match (paired, message) {
-        (true, Wire::Hello { name }) => (name, Wire::HelloOk),
+        (true, Wire::Hello { name })
+            if state
+                .store
+                .devices
+                .iter()
+                .any(|device| device.id == remote && device.relay_policy == relay_policy) =>
+        {
+            (name, Wire::HelloOk)
+        }
         (_, Wire::Pair { code, name }) => {
             let verdict = match state.pairing.as_mut() {
                 None => Err(PAIR_NO_WINDOW),
@@ -1153,11 +1308,13 @@ async fn authorize(
             let mut next = state.store.clone();
             if let Some(device) = next.devices.iter_mut().find(|device| device.id == remote) {
                 device.name = name.clone();
+                device.relay_policy = relay_policy.clone();
             } else {
                 next.devices.push(PairedDevice {
                     id: remote.into(),
                     name: name.clone(),
                     paired_at: chrono_now(),
+                    relay_policy: relay_policy.clone(),
                 });
             }
             if let Err(error) = save_store(&state.store_path, &next) {
@@ -1186,15 +1343,21 @@ async fn authorize(
         .checked_add(1)
         .context("connection generation exhausted")?;
     let generation = state.next_generation;
-    if let Some(previous) = state.conns.insert(
-        remote.into(),
-        PeerConn {
-            generation,
-            conn: conn.clone(),
-        },
-    ) {
-        previous.conn.close(1u8.into(), b"replaced");
+    let migration_offered = Arc::new(AtomicBool::new(false));
+    let mut current = PeerConn {
+        generation,
+        conn: conn.clone(),
+        migration_offered: migration_offered.clone(),
+        draining: None,
+    };
+    if let Some(previous) = state.conns.remove(remote) {
+        if migrating {
+            current.draining = Some(Box::new(previous));
+        } else {
+            previous.close(1, b"replaced");
+        }
     }
+    state.conns.insert(remote.into(), current);
     drop(state);
     emit(&PluginOut::PeerConnected {
         peer: remote.into(),
@@ -1202,6 +1365,7 @@ async fn authorize(
     });
     Ok(AuthorizedPeer {
         generation,
+        migration_offered,
         control: (send, recv),
     })
 }
@@ -1231,6 +1395,7 @@ async fn serve_peer(
     conn: &Connection,
     remote: &str,
     control_stream: (iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+    migration_offered: Arc<AtomicBool>,
     target: Option<SocketAddr>,
     global_streams: Arc<Semaphore>,
     fallback: Option<Arc<FallbackN0>>,
@@ -1284,6 +1449,7 @@ async fn serve_peer(
                                 if let Ok(line) = encode_wire(&Wire::RelayMigrate {
                                     relay_url: canonical.to_string(),
                                 }) {
+                                    migration_offered.store(true, Ordering::Release);
                                     let _ = timeout(
                                         PROXY_OPEN_BUDGET,
                                         write_line(&mut control_send, &line),
@@ -1394,6 +1560,29 @@ async fn read_next_control(
     (recv, result)
 }
 
+async fn phone_stdin_network_change_loop<R: AsyncRead + Unpin>(
+    mut input: R,
+    tx: watch::Sender<u64>,
+) {
+    loop {
+        let mut first = [0u8; 1];
+        match input.read(&mut first).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let mut prefixed = tokio::io::AsyncReadExt::chain(&first[..], &mut input);
+        let Ok(line) = read_line_bounded(&mut prefixed, MAX_STDIN_LINE).await else {
+            return;
+        };
+        match decode_command(&line) {
+            Ok(PluginIn::NetworkChange) => {
+                tx.send_modify(|v| *v = v.wrapping_add(1));
+            }
+            _ => return,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_phone_session<F>(
     mut active_endpoint: Endpoint,
@@ -1403,28 +1592,49 @@ async fn run_phone_session<F>(
     listener: Option<tokio::net::TcpListener>,
     local_only: bool,
     allow_migration: bool,
+    mut network_change: Option<watch::Receiver<u64>>,
     mut migrate: F,
 ) -> Result<()>
 where
     F: FnMut(String) -> PhoneMigrateFuture,
 {
     let mut proxies = JoinSet::new();
+    let mut draining = JoinSet::new();
+    let mut old_control = None;
+    let mut old_endpoint = CloseEndpointOnDrop(None);
     let slots = Arc::new(Semaphore::new(MAX_PROXY_STREAMS));
     let mut control = Box::pin(read_next_control(active_control_recv));
     let mut control_done = false;
     let mut conn_replaced = false;
     let mut has_migrated = false;
     let mut active_migration: Option<tokio::task::JoinHandle<Result<MigratedPhoneConn>>> = None;
+    let mut old_sleep_watch = None;
     let mut sleep_watch = if local_only {
         None
     } else {
         Some(tokio::spawn(sleep_watch::watch_sleep(
             active_endpoint.clone(),
+            None,
         )))
     };
     let outcome = loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break Ok(()),
+            changed = async {
+                match network_change.as_mut() {
+                    Some(rx) => rx.changed().await,
+                    None => std::future::pending().await,
+                }
+            }, if network_change.is_some() => {
+                if changed.is_ok() {
+                    if let Ok(dns) = active_endpoint.dns_resolver() {
+                        dns.reset();
+                    }
+                    active_endpoint.network_change().await;
+                } else {
+                    network_change = None;
+                }
+            }
             _ = active_conn.closed(), if !conn_replaced => {
                 let reason = active_conn.close_reason();
                 if active_migration.is_some() && is_replaced_close(reason.clone()) {
@@ -1468,19 +1678,19 @@ where
                 match result {
                     Ok(Ok(migrated)) => {
                         has_migrated = true;
-                        if let Some(watch) = sleep_watch.take() {
-                            watch.abort();
-                        }
+                        old_sleep_watch = sleep_watch.take();
                         control = Box::pin(read_next_control(migrated.recv));
-                        active_control_send = migrated.send;
+                        old_control = Some(std::mem::replace(&mut active_control_send, migrated.send));
                         active_conn = migrated.conn;
                         conn_replaced = false;
                         control_done = false;
                         let old_ep = std::mem::replace(&mut active_endpoint, migrated.endpoint);
-                        tokio::spawn(async move { old_ep.close().await; });
+                        draining = std::mem::take(&mut proxies);
+                        old_endpoint = CloseEndpointOnDrop(Some(old_ep));
                         if !local_only {
                             sleep_watch = Some(tokio::spawn(sleep_watch::watch_sleep(
                                 active_endpoint.clone(),
+                                None,
                             )));
                         }
                         eprintln!("migrated relay to n0");
@@ -1500,6 +1710,15 @@ where
                 }
             }
             _ = proxies.join_next(), if !proxies.is_empty() => {},
+            _ = draining.join_next(), if old_control.is_some() => {
+                if draining.is_empty() {
+                    drop(old_control.take());
+                    if let Some(watch) = old_sleep_watch.take() { watch.abort(); }
+                    if let Some(ep) = old_endpoint.0.take() {
+                        tokio::spawn(async move { ep.close().await; });
+                    }
+                }
+            }
             incoming = async { match &listener { Some(listener) => listener.accept().await, None => std::future::pending().await } } => {
                 let (mut tcp, _) = incoming?;
                 let Ok(slot) = slots.clone().try_acquire_owned() else { continue; };
@@ -1510,7 +1729,17 @@ where
                         let (mut send, recv) = timeout(PROXY_OPEN_BUDGET, conn.open_bi()).await??;
                         timeout(PROXY_OPEN_BUDGET, write_line(&mut send, &encode_wire(&Wire::Proxy)?)).await??;
                         let mut stream = tokio::io::join(recv, send);
-                        tokio::select! { result = tokio::io::copy_bidirectional(&mut tcp, &mut stream) => { result?; }, _ = conn.closed() => {} }
+                        tokio::select! {
+                            result = tokio::io::copy_bidirectional(&mut tcp, &mut stream) => {
+                                result?;
+                                let send = stream.into_inner().1;
+                                tokio::select! {
+                                    _ = conn.closed() => {},
+                                    _ = timeout(Duration::from_secs(3), send.stopped()) => {},
+                                }
+                            },
+                            _ = conn.closed() => {}
+                        }
                         Ok::<(), anyhow::Error>(())
                     }.await;
                     if let Err(error) = result { eprintln!("local proxy failed: {error:#}"); }
@@ -1524,6 +1753,15 @@ where
     }
     if let Some(watch) = sleep_watch.take() {
         watch.abort();
+    }
+    if let Some(watch) = old_sleep_watch.take() {
+        watch.abort();
+    }
+    draining.abort_all();
+    while draining.join_next().await.is_some() {}
+    drop(old_control);
+    if let Some(ep) = old_endpoint.0.take() {
+        ep.close().await;
     }
     active_conn.close(0u8.into(), b"phone stopped");
     proxies.abort_all();
@@ -1542,6 +1780,7 @@ async fn phone_sim_main(
     listen: Option<SocketAddr>,
     local_only: bool,
     relay_urls: Vec<String>,
+    relay_policy: RelayPolicy,
 ) -> Result<()> {
     validate_device_name(&name)?;
     let listen = listen
@@ -1557,7 +1796,8 @@ async fn phone_sim_main(
     }
     let secret =
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?;
-    let endpoint = make_endpoint(secret.clone(), local_only, &relay_urls).await?;
+    let endpoint =
+        make_policy_endpoint(secret.clone(), local_only, &relay_urls, relay_policy).await?;
     let punch_only_relays: Vec<iroh::RelayUrl> = relay_urls
         .iter()
         .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
@@ -1571,12 +1811,15 @@ async fn phone_sim_main(
         .iter()
         .cloned()
         .fold(address, |addr, url| addr.with_relay_url(url));
-    let connect_opts =
-        iroh::endpoint::ConnectOptions::new().with_additional_alpns(vec![ALPN.to_vec()]);
+    let connect_opts = if relay_policy == RelayPolicy::Mixed {
+        iroh::endpoint::ConnectOptions::new().with_additional_alpns(vec![ALPN.to_vec()])
+    } else {
+        iroh::endpoint::ConnectOptions::new()
+    };
     let initial = async {
         let conn = match timeout(CONNECT_BUDGET, async {
             let connecting = endpoint
-                .connect_with_opts(address, ALPN_V1, connect_opts)
+                .connect_with_opts(address, policy_alpn(relay_policy), connect_opts)
                 .await?;
             Ok::<Connection, anyhow::Error>(connecting.await?)
         })
@@ -1644,7 +1887,8 @@ async fn phone_sim_main(
             return Err(error);
         }
     };
-    let allow_migration = !local_only && !punch_only_relays.is_empty();
+    let allow_migration =
+        relay_policy == RelayPolicy::Mixed && !local_only && !punch_only_relays.is_empty();
     let migrate = move |relay_url: String| -> PhoneMigrateFuture {
         let secret = secret.clone();
         let name = name.clone();
@@ -1664,9 +1908,9 @@ async fn phone_sim_main(
                     let connecting = new_ep
                         .connect_with_opts(
                             addr,
-                            ALPN_V1,
+                            ALPN_DRAIN,
                             iroh::endpoint::ConnectOptions::new()
-                                .with_additional_alpns(vec![ALPN.to_vec()]),
+                                .with_additional_alpns(vec![ALPN_V1.to_vec()]),
                         )
                         .await?;
                     Ok::<Connection, anyhow::Error>(connecting.await?)
@@ -1712,7 +1956,9 @@ async fn phone_sim_main(
             }
         })
     };
-    run_phone_session(
+    let (nc_tx, nc_rx) = watch::channel(0u64);
+    let stdin_task = tokio::spawn(phone_stdin_network_change_loop(tokio::io::stdin(), nc_tx));
+    let result = run_phone_session(
         endpoint,
         conn,
         send,
@@ -1720,9 +1966,12 @@ async fn phone_sim_main(
         listener,
         local_only,
         allow_migration,
+        Some(nc_rx),
         migrate,
     )
-    .await
+    .await;
+    stdin_task.abort();
+    result
 }
 
 #[cfg(test)]
@@ -1870,6 +2119,33 @@ mod tests {
         (send, recv)
     }
 
+    #[test]
+    fn strict_policy_cli_has_no_implicit_defaults_or_local_only_override() {
+        for command in ["host", "phone-sim"] {
+            let mut args = vec![
+                "transport",
+                command,
+                "--relay-policy",
+                "relay-only",
+                "--relay-url",
+                "https://relay.example.com/",
+            ];
+            if command == "phone-sim" {
+                args.extend([
+                    "--peer",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ]);
+            }
+            let parsed = Cli::try_parse_from(args).unwrap();
+            match parsed.command {
+                Command::Host { relay_policy, .. } | Command::PhoneSim { relay_policy, .. } => {
+                    assert_eq!(relay_policy, RelayPolicy::RelayOnly)
+                }
+                _ => panic!("wrong command"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn real_quic_rejects_unversioned_unknown_and_unpaired_hello() {
         let host = TestHost::start(None).await;
@@ -1966,6 +2242,259 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paired_policy_changes_require_pair_and_preserve_identity_and_history() {
+        async fn dial(
+            host: &TestHost,
+            key: &iroh::SecretKey,
+            policy: RelayPolicy,
+            message: Wire,
+        ) -> (
+            Endpoint,
+            Connection,
+            iroh::endpoint::SendStream,
+            iroh::endpoint::RecvStream,
+        ) {
+            let ep = make_endpoint(key.clone(), true, &[]).await.unwrap();
+            let conn = ep
+                .connect(host.endpoint.addr(), policy_alpn(policy))
+                .await
+                .unwrap();
+            let (mut send, recv) = conn.open_bi().await.unwrap();
+            write_line(&mut send, &encode_wire(&message).unwrap())
+                .await
+                .unwrap();
+            (ep, conn, send, recv)
+        }
+        let host = TestHost::start(None).await;
+        host.endpoint.set_alpns(vec![
+            ALPN_V1.to_vec(),
+            ALPN.to_vec(),
+            policy_alpn(RelayPolicy::CustomOnly).to_vec(),
+            policy_alpn(RelayPolicy::RelayOnly).to_vec(),
+        ]);
+        let key = iroh::SecretKey::generate();
+        let peer = key.public().to_string();
+        let (ep, _conn, _send, mut recv) = dial(
+            &host,
+            &key,
+            RelayPolicy::Mixed,
+            Wire::Pair {
+                code: "123456".into(),
+                name: "policy phone".into(),
+            },
+        )
+        .await;
+        assert_eq!(
+            decode_wire(&read_line_bounded(&mut recv, 512).await.unwrap()).unwrap(),
+            Wire::PairOk
+        );
+        ep.close().await;
+        let paired_at = host.state.lock().await.store.devices[0].paired_at.clone();
+        for (before, next) in [
+            (RelayPolicy::Mixed, RelayPolicy::CustomOnly),
+            (RelayPolicy::CustomOnly, RelayPolicy::RelayOnly),
+            (RelayPolicy::RelayOnly, RelayPolicy::Mixed),
+        ] {
+            let snapshot = std::fs::read(&host.state.lock().await.store_path).unwrap();
+            let (ep, rejected, _send, _recv) = dial(
+                &host,
+                &key,
+                next,
+                Wire::Hello {
+                    name: "must not mutate".into(),
+                },
+            )
+            .await;
+            timeout(Duration::from_secs(5), rejected.closed())
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read(&host.state.lock().await.store_path).unwrap(),
+                snapshot
+            );
+            ep.close().await;
+            let (ep, accepted, mut send, mut recv) = dial(
+                &host,
+                &key,
+                before,
+                Wire::Hello {
+                    name: "still authorized".into(),
+                },
+            )
+            .await;
+            assert_eq!(
+                decode_wire(&read_line_bounded(&mut recv, 512).await.unwrap()).unwrap(),
+                Wire::HelloOk
+            );
+            send.finish().unwrap();
+            timeout(Duration::from_secs(5), accepted.closed())
+                .await
+                .unwrap();
+            ep.close().await;
+            host.state.lock().await.pairing = Some(PairingWindow {
+                code: "123456".into(),
+                deadline: tokio::time::Instant::now() + PAIRING_TTL,
+                attempts: 0,
+            });
+            let (ep, conn, mut send, mut recv) = dial(
+                &host,
+                &key,
+                next,
+                Wire::Pair {
+                    code: "000000".into(),
+                    name: "bad code".into(),
+                },
+            )
+            .await;
+            assert!(matches!(
+                decode_wire(&read_line_bounded(&mut recv, 512).await.unwrap()).unwrap(),
+                Wire::PairFail { .. }
+            ));
+            assert_eq!(
+                std::fs::read(&host.state.lock().await.store_path).unwrap(),
+                snapshot
+            );
+            send.finish().unwrap();
+            timeout(Duration::from_secs(5), conn.closed())
+                .await
+                .unwrap();
+            ep.close().await;
+            let (ep, conn, mut send, mut recv) = dial(
+                &host,
+                &key,
+                next,
+                Wire::Pair {
+                    code: "123456".into(),
+                    name: "policy phone".into(),
+                },
+            )
+            .await;
+            assert_eq!(
+                decode_wire(&read_line_bounded(&mut recv, 512).await.unwrap()).unwrap(),
+                Wire::PairOk
+            );
+            let state = host.state.lock().await;
+            assert_eq!(state.store.devices.len(), 1);
+            assert_eq!(state.store.devices[0].id, peer);
+            assert_eq!(state.store.devices[0].paired_at, paired_at);
+            assert_eq!(
+                state.store.devices[0].relay_policy.as_deref(),
+                if next == RelayPolicy::Mixed {
+                    None
+                } else {
+                    Some(next.as_str())
+                }
+            );
+            drop(state);
+            send.finish().unwrap();
+            timeout(Duration::from_secs(5), conn.closed())
+                .await
+                .unwrap();
+            ep.close().await;
+        }
+        let saved = std::fs::read(&host.state.lock().await.store_path).unwrap();
+        assert!(!String::from_utf8(saved).unwrap().contains("relay_policy"));
+        host.close().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_drain_requires_offer_and_revocation_closes_both_generations() {
+        let host = TestHost::start(None).await;
+        // Only the isolated fixture advertises drain on its normal endpoint.
+        host.endpoint
+            .set_alpns(vec![ALPN_DRAIN.to_vec(), ALPN_V1.to_vec(), ALPN.to_vec()]);
+        let key = iroh::SecretKey::generate();
+        let peer = key.public().to_string();
+        let primary_ep = make_endpoint(key.clone(), true, &[]).await.unwrap();
+        let primary = primary_ep
+            .connect(host.endpoint.addr(), ALPN_V1)
+            .await
+            .unwrap();
+        let (mut control, mut recv) = primary.open_bi().await.unwrap();
+        write_line(
+            &mut control,
+            &encode_wire(&Wire::Pair {
+                code: "123456".into(),
+                name: "drain".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            decode_wire(&read_line_bounded(&mut recv, 512).await.unwrap()).unwrap(),
+            Wire::PairOk
+        );
+        let hello = encode_wire(&Wire::Hello {
+            name: "drain".into(),
+        })
+        .unwrap();
+        let fallback_ep = make_endpoint(key, true, &[]).await.unwrap();
+        let rejected = fallback_ep
+            .connect(host.endpoint.addr(), ALPN_DRAIN)
+            .await
+            .unwrap();
+        let (mut rejected_send, _rejected_recv) = rejected.open_bi().await.unwrap();
+        write_line(&mut rejected_send, &hello).await.unwrap();
+        timeout(Duration::from_secs(5), rejected.closed())
+            .await
+            .unwrap();
+        assert!(primary.close_reason().is_none());
+        assert_eq!(host.state.lock().await.next_generation, 1);
+        host.state
+            .lock()
+            .await
+            .conns
+            .get(&peer)
+            .unwrap()
+            .migration_offered
+            .store(true, Ordering::Release);
+        let fallback = fallback_ep
+            .connect(host.endpoint.addr(), ALPN_DRAIN)
+            .await
+            .unwrap();
+        let (mut fallback_send, mut fallback_recv) = fallback.open_bi().await.unwrap();
+        write_line(&mut fallback_send, &hello).await.unwrap();
+        assert_eq!(
+            decode_wire(&read_line_bounded(&mut fallback_recv, 512).await.unwrap()).unwrap(),
+            Wire::HelloOk
+        );
+        assert!(primary.close_reason().is_none());
+        timeout(Duration::from_secs(5), async {
+            while host.state.lock().await.next_generation != 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(host
+            .state
+            .lock()
+            .await
+            .conns
+            .get(&peer)
+            .unwrap()
+            .draining
+            .is_some());
+        let command = format!("{{\"version\":1,\"type\":\"device-forget\",\"id\":\"{peer}\"}}\n");
+        stdin_loop(command.as_bytes(), host.state.clone(), None, None, None)
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), primary.closed())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), fallback.closed())
+            .await
+            .unwrap();
+        assert!(is_revoked_close(primary.close_reason()));
+        assert!(is_revoked_close(fallback.close_reason()));
+        wait_until_empty(&host.state).await;
+        primary_ep.close().await;
+        fallback_ep.close().await;
+        host.close().await;
+    }
+
+    #[tokio::test]
     async fn real_quic_forwards_http_websocket_and_binary_without_rewrite() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = listener.local_addr().unwrap();
@@ -2053,7 +2582,7 @@ mod tests {
         let mut bytes = [0; 5];
         backend.read_exact(&mut bytes).await.unwrap();
         let command = format!("{{\"version\":1,\"type\":\"device-forget\",\"id\":\"{peer}\"}}\n");
-        stdin_loop(command.as_bytes(), host.state.clone(), None, None)
+        stdin_loop(command.as_bytes(), host.state.clone(), None, None, None)
             .await
             .unwrap();
         timeout(Duration::from_secs(5), conn.closed())
@@ -2160,6 +2689,7 @@ mod tests {
                     id: iroh::SecretKey::generate().public().to_string(),
                     name: format!("device-{i}"),
                     paired_at: chrono_now(),
+                    relay_policy: None,
                 });
             }
         }
@@ -2198,6 +2728,7 @@ mod tests {
                     id: iroh::SecretKey::generate().public().to_string(),
                     name: format!("device-{i}"),
                     paired_at: chrono_now(),
+                    relay_policy: None,
                 });
             }
             state.pairing.as_mut().unwrap().attempts = PAIRING_MAX_ATTEMPTS - 1;
@@ -2286,7 +2817,7 @@ mod tests {
         let (second_ep, second, mut second_send, _second_recv) = host.pair(second_key).await;
         let command =
             format!("{{\"version\":1,\"type\":\"device-forget\",\"id\":\"{first_id}\"}}\n");
-        stdin_loop(command.as_bytes(), host.state.clone(), None, None)
+        stdin_loop(command.as_bytes(), host.state.clone(), None, None, None)
             .await
             .unwrap();
         timeout(Duration::from_secs(5), first.closed())
@@ -2392,11 +2923,13 @@ mod tests {
             Command::Host {
                 relay_url,
                 relay_recovery,
+                relay_probes,
                 relay_fallback_n0,
                 ..
             } => {
                 assert!(relay_url.is_empty());
                 assert!(!relay_recovery);
+                assert!(!relay_probes);
                 assert!(!relay_fallback_n0);
             }
             _ => panic!("expected host command"),
@@ -2407,6 +2940,7 @@ mod tests {
             "--relay-url",
             "https://relay.saya.work/",
             "--relay-recovery",
+            "--relay-probes",
             "--relay-fallback-n0",
         ])
         .unwrap();
@@ -2414,11 +2948,13 @@ mod tests {
             Command::Host {
                 relay_url,
                 relay_recovery,
+                relay_probes,
                 relay_fallback_n0,
                 ..
             } => {
                 assert_eq!(relay_url, vec!["https://relay.saya.work/".to_string()]);
                 assert!(relay_recovery);
+                assert!(relay_probes);
                 assert!(relay_fallback_n0);
             }
             _ => panic!("expected host command"),
@@ -2517,17 +3053,20 @@ mod tests {
             r#"{"version":1,"type":"shutdown"}"#,
             "\n",
         );
-        stdin_loop(commands.as_bytes(), host.state.clone(), None, None)
+        stdin_loop(commands.as_bytes(), host.state.clone(), None, None, None)
             .await
             .unwrap();
+        let (reprobe_tx, mut reprobe_rx) = watch::channel(0u64);
         stdin_loop(
             commands.as_bytes(),
             host.state.clone(),
             Some(host.endpoint.clone()),
             None,
+            Some(reprobe_tx),
         )
         .await
         .unwrap();
+        assert!(reprobe_rx.changed().await.is_ok());
         host.close().await;
     }
 
@@ -2914,6 +3453,7 @@ mod tests {
             Some(fx.listener),
             true,
             true,
+            None,
             move |_relay_url| {
                 migrate_calls_tx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let key = phone_key.clone();
@@ -2983,6 +3523,7 @@ mod tests {
             Some(fx.listener),
             true,
             false,
+            None,
             move |_relay_url| {
                 migrate_calls_tx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async move { Err(anyhow::anyhow!("must not migrate")) })
@@ -3030,6 +3571,7 @@ mod tests {
             Some(fx.listener),
             true,
             true,
+            None,
             move |_relay_url| {
                 let notify = failed_tx.clone();
                 Box::pin(async move {
@@ -3086,6 +3628,7 @@ mod tests {
             Some(fx.listener),
             true,
             true,
+            None,
             move |_relay_url| {
                 let key = phone_key.clone();
                 let addr = fallback_addr.clone();

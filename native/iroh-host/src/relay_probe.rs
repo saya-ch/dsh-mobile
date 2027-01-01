@@ -9,6 +9,11 @@
 //! other relay is probed actively, because iroh reports nothing about the
 //! relays it did not select.
 
+#[path = "relay_diagnostics.rs"]
+mod diagnostics;
+
+pub use diagnostics::{watch_diagnostics, RelayDiagnostic};
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -248,7 +253,11 @@ pub async fn watch_relays(
     let mut health = RelayHealth::new();
     let started = tokio::time::Instant::now();
     loop {
+        let round_start = tokio::time::Instant::now();
         let home = home_relay_states(&status.get());
+        let mut connected = home
+            .iter()
+            .any(|(_, state)| matches!(state, HomeRelayState::Connected));
         // A closed endpoint cancels the probe that is still in flight: a
         // channel that is gone must not report one more relay outage.
         let observations = tokio::select! {
@@ -261,9 +270,24 @@ pub async fn watch_relays(
         ) {
             emit(&event);
         }
-        tokio::select! {
-            _ = endpoint.closed() => return,
-            _ = tokio::time::sleep(health.next_probe_interval()) => {}
+        let next = tokio::time::sleep(health.next_probe_interval());
+        tokio::pin!(next);
+        loop {
+            tokio::select! {
+                _ = endpoint.closed() => return,
+                _ = &mut next => break,
+                updated = status.updated() => {
+                    let Ok(states) = updated else { return };
+                    let current = states.iter().any(RelayStatus::is_connected);
+                    if connected && !current {
+                        let earliest = round_start + Duration::from_secs(5);
+                        if earliest < next.deadline() {
+                            next.as_mut().reset(earliest);
+                        }
+                    }
+                    connected = current;
+                }
+            }
         }
     }
 }

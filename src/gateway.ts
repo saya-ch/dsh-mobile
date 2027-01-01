@@ -1848,6 +1848,7 @@ export class MobileAccessGateway {
     apiLatencyLog?: (entry: ApiLatencyEntry) => void,
     private readonly pushGateway?: PushGatewayService,
     private readonly resolveIrohRelayUrls?: () => readonly string[],
+    private readonly resolveIrohRelayPolicy?: () => string,
   ) {
     this.authFailures = new AuthFailureRecorder(authFailureLog)
     this.httpFailures = new HttpFailureRecorder(httpFailureLog)
@@ -2442,9 +2443,12 @@ export class MobileAccessGateway {
   }
 
   /** Expose the live iroh relay list only on the iroh gateway when the client explicitly opts in. */
-  private nativeResponseIrohRelay(request: IncomingMessage): { readonly irohRelay?: readonly string[] } {
-    if (this.resolveIrohRelayUrls === undefined || request.headers['x-dsh-mobile-iroh-relay'] !== '1') return {}
-    return { irohRelay: [...this.resolveIrohRelayUrls()] }
+  private nativeResponseIrohRelay(request: IncomingMessage): { readonly irohRelay?: readonly string[]; readonly irohRelayPolicy?: string } {
+    const capability = request.headers['x-dsh-mobile-iroh-relay']
+    if (this.resolveIrohRelayUrls === undefined || (capability !== '1' && capability !== '2')) return {}
+    const includePolicy = capability === '2' || request.headers['x-dsh-mobile-iroh-relay-policy'] === '1'
+    const policy = this.resolveIrohRelayPolicy?.() ?? 'mixed'
+    return { irohRelay: [...this.resolveIrohRelayUrls()], ...(includePolicy ? { irohRelayPolicy: policy } : {}) }
   }
 
   private async handleNativePair(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -5399,6 +5403,8 @@ export class MobileAccessGateway {
     client.once('close', () => { if (!compressed) upstream.destroy(); cleanup() })
     upstream.once('close', () => { if (!compressed) client.destroy(); cleanup() })
     upstream.setTimeout(this.config.upstreamTimeoutMs, closeBoth)
+    client.setKeepAlive(true, 20_000)
+    upstream.setKeepAlive(true, 20_000)
     try {
       if (compressed) {
         const upstreamTarget = new URL(this.config.upstreamOrigin.href)

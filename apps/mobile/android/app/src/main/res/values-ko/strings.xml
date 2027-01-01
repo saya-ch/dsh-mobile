@@ -117,6 +117,8 @@
     <string name="background_notifications_connecting_text">DSH를 열어 다시 시도하거나 알림을 관리하십시오</string>
     <string name="background_notifications_done_title">작업 완료</string>
     <string name="background_notifications_done_body">DSH 작업이 완료되었습니다</string>
+    <string name="background_notifications_prompt_title">작업 입력 대기 중</string>
+    <string name="background_notifications_prompt_body">DSH 작업에 응답이 필요합니다</string>
     <string name="task_notifications_enabled">작업 알림이 활성화되었습니다.</string>
     <string name="task_notifications_denied">작업 알림이 계속 꺼져 있습니다. DSH의 일반 설정에서 다시 시도할 수 있습니다.</string>
     <string name="paired_devices_title">페어링된 컴퓨터</string>
@@ -305,6 +307,12 @@
     <string name="widget_task_notice_done_title">작업 완료</string>
     <string name="widget_task_notice_failed_title">작업 실패</string>
     <string name="widget_task_notice_cancelled_title">작업 취소됨</string>
+    <string name="widget_task_notice_failed_body">DSH 작업이 실패했습니다</string>
+    <string name="widget_task_notice_cancelled_body">DSH 작업이 취소되었습니다</string>
+    <string name="task_reminder_privacy_title">일반 작업 알림 텍스트</string>
+    <string name="task_reminder_privacy_on">켬</string>
+    <string name="task_reminder_privacy_off">끔</string>
+    <string name="task_reminder_privacy_description">작업 알림에 세션 제목이나 답변 발췌 없이 일반 텍스트만 표시합니다. 작업 아일랜드와 위젯은 그대로 작동합니다.</string>
     <string name="task_island_title">작업 아일랜드</string>
     <string name="task_island_on">켜기</string>
     <string name="task_island_off">끄기</string>

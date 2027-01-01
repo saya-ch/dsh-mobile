@@ -10,7 +10,7 @@
  * Two rules, because two different mistakes happen:
  *
  *  - A link to one of this repository's three release tracks must name that track's current
- *    version, and a downloaded asset name must carry it too. Links to other repositories and to
+ *    version and match an exact asset name for that track. Links to other repositories and to
  *    fixed component distributions are ignored — those versions belong to their own owners.
  *  - A version the documents state in prose ("当前正式版本：0.9.3", "Android App 0.8.4") must equal
  *    the version this tree declares. A link-only check passed while such a sentence said 0.8.4
@@ -27,7 +27,8 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = path => readFileSync(resolve(root, path), 'utf8')
 
-const PLUGIN_VERSION = JSON.parse(read('package.json')).version
+const plugin = JSON.parse(read('package.json'))
+const PLUGIN_VERSION = plugin.version
 const ANDROID_DESCRIPTOR = JSON.parse(read('apps/mobile/release.json'))
 const WINDOWS_VERSION = /<Version>([^<]+)<\/Version>/u.exec(
   read('apps/windows/DshMobile.Win/DshMobile.Win.csproj'),
@@ -53,7 +54,17 @@ const tracks = new Map([
 ])
 
 // Match the exact published filename and tag, even when two tracks have the same version.
-const assetTags = new Map([[`dsh-mobile-${PLUGIN_VERSION}.tgz`, `v${PLUGIN_VERSION}`]])
+const pluginTag = `v${PLUGIN_VERSION}`
+const assetTags = new Map([
+  [`dsh-mobile-${PLUGIN_VERSION}.tgz`, pluginTag],
+  ['dsh-mobile-plugin.sha256', pluginTag],
+  ['dsh-mobile-npm-sbom.cdx.json', pluginTag],
+  ['dsh-mobile-funnel-go-modules.txt', pluginTag],
+  ['dsh-mobile-android-release.json', releaseTag],
+])
+for (const [name, version] of Object.entries(plugin.optionalDependencies ?? {})) {
+  if (name.startsWith('dsh-mobile-funnel-')) assetTags.set(`${name}-${version}.tgz`, pluginTag)
+}
 for (const suffix of ['', '-iroh']) {
   const base = `dsh-mobile-android-v${androidVersion}${suffix}`
   for (const extension of ['.apk', '.apk.sha256', '-dependencies.txt']) assetTags.set(base + extension, releaseTag)

@@ -448,14 +448,13 @@ internal class BackgroundNotificationService : Service() {
                 when {
                     line.isBlank() -> {
                         if (event == "task-notify" && data.isNotEmpty()) notifyTask(data.toString(), record, source)
-                        if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty() &&
-                            TaskProgressLiveUpdate.isAppRunning()) {
+                        if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty()) {
                             // Home-screen bookkeeping must never break the stream that
                             // delivers it: a failed parse or widget update is dropped.
                             runCatching {
                                 // The store listener redraws the widget and FGS record for
                                 // both SSE and polling; neither path depends on the WebView.
-                                progressStore.save(data.toString(), source = source)
+                                progressStore.save(data.toString(), source = source, replay = event == "task-progress-snapshot")
                             }
                         }
                         if (event == "device-revoked" && data.isNotEmpty()) {
@@ -499,31 +498,40 @@ internal class BackgroundNotificationService : Service() {
             // Join by identity even when alerts are disabled; never settle another turn.
             if (!canDeliverTask(record, source)) return
             progressStore.complete(sessionId, turn, source = source)
-            // The service is the only delivery decision-maker: it posts for every announced event and
-            // the record key collapses a repeated Session+turn into one notification. The page yields
-            // while the App reports `enabled && connected && canPost`; when a record cannot appear the
-            // service says so instead of letting the page yield into silence.
-            if (!TaskNotificationPublisher.canPost(this)) {
-                if (running.get() && ownsBinding(record)) recordFailure("notify:blocked")
-                return
+            TaskProgressLiveUpdate.deliverBackgroundCompletion(this, sessionId, turn, record, source,
+                stillBound = { canDeliverTask(record, source) },
+            ) {
+                if (!running.get() || !hosting) return@deliverBackgroundCompletion false
+                if (!TaskNotificationPublisher.canPost(this)) {
+                    recordFailure("notify:blocked")
+                    return@deliverBackgroundCompletion false
+                }
+                try {
+                    val genericOnly = isGenericReminderText(this)
+                    val posted = TaskNotificationPublisher.post(
+                        this,
+                        BackgroundTaskNotification.title(
+                            BackgroundTaskNotification.eventText(event, "title"),
+                            localeResources.getString(R.string.background_notifications_done_title),
+                            genericOnly,
+                        ),
+                        BackgroundTaskNotification.body(
+                            BackgroundTaskNotification.eventText(event, "body"),
+                            localeResources.getString(R.string.background_notifications_done_body),
+                            genericOnly,
+                        ),
+                        BackgroundTaskNotification.tag(sessionId, turn),
+                        sessionRoute(sessionId),
+                        record.key,
+                    )
+                    if (posted) markEventDelivered(record.key)
+                    else recordFailure("notify:blocked")
+                    posted
+                } catch (_: Exception) {
+                    recordFailure("notify:failed")
+                    false
+                }
             }
-            val navigate = sessionRoute(sessionId)
-            if (!canDeliverTask(record, source)) return
-            TaskNotificationPublisher.post(
-                this,
-                BackgroundTaskNotification.title(
-                    BackgroundTaskNotification.eventText(event, "title"),
-                    localeResources.getString(R.string.background_notifications_done_title),
-                ),
-                BackgroundTaskNotification.body(
-                    BackgroundTaskNotification.eventText(event, "body"),
-                    localeResources.getString(R.string.background_notifications_done_body),
-                ),
-                BackgroundTaskNotification.tag(sessionId, turn),
-                navigate,
-                record.key,
-            )
-            if (running.get() && ownsBinding(record)) markEventDelivered(record.key)
         } catch (_: Exception) {
             // The stream can still be connected while the notification channel or payload is
             // unusable; keep that distinction visible instead of dropping the event silently.
@@ -636,11 +644,31 @@ internal class BackgroundNotificationService : Service() {
         private const val KEY_LAST_EVENT_AT = "lastEventAt"
         private const val KEY_LAST_EVENT_DEVICE = "lastEventDevice"
         private const val KEY_LAST_ERROR = "lastError"
+        private const val KEY_GENERIC_TEXT = "generic_text"
         private const val BACKGROUND_EVENT_PATH = "/mobile-access/background-events"
         private const val LOG_TAG = "DshMobileBg"
 
         fun isEnabled(context: Context): Boolean = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .getBoolean(KEY_ENABLED, false)
+
+        fun isGenericReminderText(context: Context): Boolean =
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GENERIC_TEXT, false)
+
+        fun setGenericReminderText(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_GENERIC_TEXT, enabled)
+                .apply()
+        }
+
+        fun isConnectedFor(context: Context, deviceKey: String?): Boolean {
+            if (deviceKey.isNullOrEmpty()) return false
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_CONNECTED, false) && prefs.getString(KEY_DEVICE, null) == deviceKey
+        }
+
+        fun boundDeviceKey(context: Context): String? =
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(KEY_DEVICE, null)
 
         /**
          * The opt-in plus bounded connection diagnostics exposed by `notification.background.get`.
@@ -802,7 +830,7 @@ internal class BackgroundNotificationService : Service() {
         /** Forget the last snapshot so an unpaired phone keeps no task titles. */
         private fun clearWidgetSnapshot(context: Context, forgetCompletion: Boolean = true) {
             runCatching {
-                TaskProgressWidgetStore(context).clear()
+                TaskProgressWidgetStore(context).clear(forgetHistory = forgetCompletion)
                 TaskProgressWidgetUpdater.refreshAll(context)
                 TaskProgressLiveUpdate.cancelAll(context, forget = forgetCompletion)
             }

@@ -164,7 +164,7 @@ function mountClientSurface(fetchImpl: typeof fetch) {
     clearTimeout,
     setInterval,
     clearInterval,
-    confirm: () => true,
+    confirm: (): boolean => true,
     open: () => null,
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
   })
@@ -203,7 +203,7 @@ function mountClientSurface(fetchImpl: typeof fetch) {
     },
   } as never)
 
-  return { doc }
+  return { doc, win }
 }
 
 /** The remote state the panel reads, with the relay configuration it needs. */
@@ -282,7 +282,10 @@ describe('iroh relay controls of the control panel', () => {
     expect(relay).not.toBeNull()
     const mode = relay!.querySelector('select')!
     const custom = relay!.querySelector('input')!
-    const save = relay!.querySelector('button')!
+    const save = relay!.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    remoteViewTab(doc).click()
+    await vi.waitFor(() => expect(mode.value).toBe('custom'))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
 
     mode.value = 'custom'
     custom.value = 'https://RELAY.Example.com/'
@@ -291,7 +294,7 @@ describe('iroh relay controls of the control panel', () => {
     await vi.waitFor(() => expect(requests.some(request =>
       request.path.endsWith('/api/mobile-access/remote/iroh/relay') && request.method === 'POST')).toBe(true))
     expect(requests.find(request => request.method === 'POST')?.body).toEqual({
-      mode: 'custom', urls: ['https://RELAY.Example.com/'],
+      mode: 'custom', urls: ['https://RELAY.Example.com/'], policy: 'mixed',
     })
 
     // The saved relay URL is backfilled in its normalized form and the
@@ -318,12 +321,16 @@ describe('iroh relay controls of the control panel', () => {
     const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
     const mode = relay.querySelector('select')!
     const custom = relay.querySelector('input')!
-    const save = relay.querySelector('button')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    remoteViewTab(doc).click()
+    await vi.waitFor(() => expect(mode.value).toBe('custom'))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
 
     mode.value = 'custom'
     custom.value = 'https://relay.example.com/'
     save.click()
 
+    await vi.waitFor(() => expect(relay.allText()).toContain('Enter one or more https relay origins'))
     await vi.waitFor(() => expect(save.disabled).toBe(false))
     expect(mode.disabled).toBe(false)
     expect(custom.disabled).toBe(false)
@@ -579,6 +586,7 @@ describe('iroh relay controls of the control panel', () => {
             mode: 'default',
             urls: [],
             relaySupported: updated,
+            policySupported: updated,
             maxUrls: 8,
             officialUrl: 'https://relay.saya.work/',
             sidecarVersion: updated ? '0.1.0-alpha.3' : '0.1.0-alpha.2',
@@ -637,8 +645,331 @@ describe('iroh relay controls of the control panel', () => {
     })
   })
 
+  it('defaults newly selected custom relays to strict mode but preserves legacy mixed settings', async () => {
+    const state = remoteState(['https://relay.example.com/'])
+    const configuration = { ...state.providers.iroh.configuration, policySupported: true }
+    const requests: unknown[] = []
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = String(input)
+      const response = { ...state, providers: { iroh: { ...state.providers.iroh, configuration } } }
+      if (path.endsWith('/relay')) requests.push(JSON.parse(String(init?.body)))
+      return Response.json(path.endsWith('/control') || path.endsWith('/relay') ? response : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const mode = relay.querySelector('select')!
+    const policy = relay.querySelector('.dsh-mobile-control__iroh-relay-policy')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(mode.value).toBe('custom'))
+    expect(policy.value).toBe('mixed')
+    mode.value = 'default'
+    mode.dispatchEvent(new Event('change'))
+    expect(policy.hidden).toBe(true)
+    mode.value = 'custom'
+    mode.dispatchEvent(new Event('change'))
+    expect(policy.hidden).toBe(false)
+    expect(policy.value).toBe('custom-only')
+    expect(relay.querySelectorAll('p').find(node => node.textContent.includes('Pair existing devices'))!.hidden).toBe(false)
+    save.click()
+    await vi.waitFor(() => expect(requests).toContainEqual({ mode: 'custom', urls: ['https://relay.example.com/'], policy: 'custom-only', confirmRePair: true }))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    policy.value = 'relay-only'
+    policy.dispatchEvent(new Event('change'))
+    save.click()
+    await vi.waitFor(() => expect(requests).toContainEqual({ mode: 'custom', urls: ['https://relay.example.com/'], policy: 'relay-only', confirmRePair: true }))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    mode.value = 'official'
+    mode.dispatchEvent(new Event('change'))
+    save.click()
+    await vi.waitFor(() => expect(requests).toContainEqual({ mode: 'official' }))
+  })
+
+  it('keeps strict choices disabled without policy support and preserves a saved unsupported strict choice', async () => {
+    const state = remoteState(['https://relay.example.com/'])
+    const fetchMock = vi.fn(async () => Response.json({
+      ...state,
+      providers: { iroh: { ...state.providers.iroh, configuration: { ...state.providers.iroh.configuration, policy: 'relay-only', policySupported: false } } },
+    }))
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const policy = relay.querySelector('.dsh-mobile-control__iroh-relay-policy')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(policy.value).toBe('relay-only'))
+    expect(policy.querySelectorAll('option').filter(option => option.value !== 'mixed').every(option => option.disabled)).toBe(true)
+    expect(save.disabled).toBe(true)
+    expect(relay.querySelectorAll('p').find(node => node.textContent.includes('Update the iroh component'))!.hidden).toBe(false)
+    policy.value = 'mixed'
+    policy.dispatchEvent(new Event('change'))
+    expect(save.disabled).toBe(false)
+  })
+
+  it('provides a hover tooltip with keyboard and touch support next to the relay title', () => {
+    const { doc } = mountClientSurface(vi.fn(async () => Response.json({})) as unknown as typeof fetch)
+    const info = doc.querySelector('.dsh-mobile-control__iroh-relay-info')!
+    const help = doc.querySelector('.dsh-mobile-control__iroh-relay-help')!
+    expect(info.type).toBe('button')
+    expect(info.getAttribute('aria-label')).toBe('How relay modes work')
+    expect(info.getAttribute('aria-controls')).toBe(help.id)
+    expect(info.getAttribute('aria-expanded')).toBe('false')
+    expect(help.hidden).toBe(true)
+    expect(help.getAttribute('role')).toBe('tooltip')
+    expect(info.getAttribute('aria-describedby')).toBe(help.id)
+    const tooltip = doc.querySelector('.dsh-mobile-control__iroh-relay-tooltip')!
+    tooltip.dispatchEvent(new Event('mouseenter'))
+    expect(help.hidden).toBe(false)
+    tooltip.dispatchEvent(new Event('mouseleave'))
+    expect(help.hidden).toBe(true)
+    info.dispatchEvent(new Event('focus'))
+    expect(help.hidden).toBe(false)
+    tooltip.dispatchEvent(new Event('mouseleave'))
+    expect(help.hidden).toBe(false)
+    const escape = new Event('keydown', { cancelable: true })
+    Object.defineProperty(escape, 'key', { value: 'Escape' })
+    info.dispatchEvent(escape)
+    expect(help.hidden).toBe(true)
+    expect(escape.defaultPrevented).toBe(true)
+    info.dispatchEvent(new Event('blur'))
+    info.click()
+    expect(help.hidden).toBe(false)
+    expect(info.getAttribute('aria-expanded')).toBe('true')
+    info.click()
+    expect(help.hidden).toBe(true)
+  })
+
+  it('renders probe stages and associates paths with exact transport peer IDs, clearing stale paths', async () => {
+    const peer = 'a'.repeat(64)
+    let ready = true
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = String(input)
+      if (path.endsWith('/devices')) return Response.json({ devices: [{ id: peer, name: 'Phone', online: true }, { id: 'b'.repeat(64), name: 'Other', online: true }] })
+      const base = readyRemoteState()
+      return Response.json(path.endsWith('/control') ? {
+        ...base,
+        relayProbes: ready ? [{ url: 'https://relay.example.com/', https: 'ok', qad: 'timeout', selected: true }, { url: 'https://other.example.com/', https: 'tls', qad: 'disabled', selected: false }] : [],
+        providers: { iroh: { ...base.providers.iroh, paths: ready ? [{ peer, kind: 'relay', remote: 'https://relay.example.com/' }] : [] } },
+      } : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const list = doc.querySelector('.dsh-mobile-control__iroh-peers-list')!
+    const probes = doc.querySelector('.dsh-mobile-control__iroh-relay-probes')!
+    await vi.waitFor(() => expect(list.querySelectorAll('li')).toHaveLength(2))
+    expect(list.querySelectorAll('.dsh-mobile-control__iroh-peer-path')[0]!.textContent).toBe('Current path: via relay https://relay.example.com/')
+    expect(list.querySelectorAll('.dsh-mobile-control__iroh-peer-path')[1]!.textContent).toBe('')
+    expect(probes.allText()).toContain('Home relay')
+    expect(probes.allText()).toContain('HTTPS · OK / QAD · timed out')
+    expect(probes.allText()).toContain('HTTPS · TLS error / QAD · Disabled')
+    ready = false
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(probes.hidden).toBe(true))
+    expect(list.querySelectorAll('.dsh-mobile-control__iroh-peer-path')[0]!.textContent).toBe('')
+  })
+
+  it.each(['custom-only', 'relay-only', 'mixed', undefined, 'invalid'])('handles optional relayPolicy (%s) without silently weakening it', async policy => {
+    const copy = vi.fn(async (_text: string) => {})
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = String(input)
+      if (path.endsWith('/begin')) return Response.json({
+        version: 1, type: 'iroh', endpointId: 'a'.repeat(64), origin: 'http://127.0.0.1:3444', localPort: 3444,
+        irohCode: '123456', gatewayToken: 'test-only', caCertificate: '', instanceId: 'fixture', expiresAt: Date.now() + 300_000,
+        relay: ['https://relay.example.com/'], ...(policy === undefined ? {} : { relayPolicy: policy }),
+      })
+      return Response.json(path.endsWith('/control') ? readyRemoteState() : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    vi.stubGlobal('navigator', { language: 'en-US', languages: ['en-US'], clipboard: { writeText: copy } })
+    remoteViewTab(doc).click()
+    const pair = doc.querySelectorAll('button').find(button => button.textContent === 'Generate iroh pairing QR code')!
+    const button = doc.querySelectorAll('button').find(button => button.textContent === 'Copy pairing info')!
+    await vi.waitFor(() => expect(remoteStatusLine(doc).textContent).toContain('Remote access is ready'))
+    await vi.waitFor(() => expect(pair.disabled).toBe(false))
+    pair.click()
+    if (policy === 'invalid') {
+      const result = doc.querySelector('.dsh-mobile-control__iroh-pairing')!
+      await vi.waitFor(() => expect(result.allText()).toContain(MOBILE_CONTROL_MESSAGES.en.irohPairingFailed))
+      expect(button.disabled).toBe(true)
+      button.click()
+      expect(copy).not.toHaveBeenCalled()
+      return
+    }
+    await vi.waitFor(() => expect(button.disabled).toBe(false))
+    button.click()
+    await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce())
+    const descriptor = JSON.parse(copy.mock.calls[0]![0])
+    expect(descriptor.relay).toEqual(['https://relay.example.com/'])
+    if (policy === 'custom-only' || policy === 'relay-only') expect(descriptor.relayPolicy).toBe(policy)
+    else expect(descriptor).not.toHaveProperty('relayPolicy')
+  })
+
+  it.each(['default', 'official', 'mixed'])('keeps the re-pair reminder before and after leaving strict mode for %s', async target => {
+    const state = remoteState(['https://relay.example.com/'])
+    let configuration = { ...state.providers.iroh.configuration, policySupported: true, policy: 'custom-only' }
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith('/relay')) {
+        const body = JSON.parse(String(init?.body))
+        configuration = { ...configuration, mode: body.mode, policy: body.policy ?? 'mixed' }
+      }
+      return Response.json(path.endsWith('/control') || path.endsWith('/relay') ? { ...state, providers: { iroh: { ...state.providers.iroh, configuration } } } : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const mode = relay.querySelector('select')!
+    const policy = relay.querySelector('.dsh-mobile-control__iroh-relay-policy')!
+    const reminder = relay.querySelectorAll('p').find(node => node.textContent.includes('Pair existing devices'))!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(policy.value).toBe('custom-only'))
+    if (target === 'mixed') {
+      policy.value = 'mixed'
+      policy.dispatchEvent(new Event('change'))
+    } else {
+      mode.value = target
+      mode.dispatchEvent(new Event('change'))
+    }
+    expect(reminder.hidden).toBe(false)
+    save.click()
+    await vi.waitFor(() => expect(relay.allText()).toContain('Relay setting saved'))
+    expect(reminder.hidden).toBe(false)
+  })
+
+  it.each([
+    { label: 'policy change', savedPolicy: 'custom-only', policy: 'relay-only', urls: ['https://old.example/'] },
+    { label: 'entering strict from mixed', savedPolicy: 'mixed', policy: 'custom-only', urls: ['https://old.example/', 'https://other.example/'] },
+    { label: 'old relay removal', policy: 'custom-only', urls: ['https://new.example/'] },
+    { label: 'one of multiple old relays removed', policy: 'custom-only', urls: ['https://old.example/'] },
+  ])('requires explicit confirmation for $label and does not POST on cancellation', async ({ savedPolicy = 'custom-only', policy: targetPolicy, urls }) => {
+    const state = readyRemoteState()
+    const oldUrls = ['https://old.example/', 'https://other.example/']
+    const configuration = { ...state.providers.iroh.configuration, mode: 'custom', urls: oldUrls, policy: savedPolicy, policySupported: true }
+    const payload = { ...state, providers: { iroh: { ...state.providers.iroh, configuration } } }
+    const requests: unknown[] = []
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith('/relay')) requests.push(JSON.parse(String(init?.body)))
+      return Response.json(String(input).endsWith('/control') || String(input).endsWith('/relay') ? payload : {})
+    })
+    const { doc, win } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    const confirm = vi.spyOn(win, 'confirm').mockReturnValue(false)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const policy = relay.querySelector('.dsh-mobile-control__iroh-relay-policy')!
+    const custom = relay.querySelector('input')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(relay.querySelector('select')!.value).toBe('custom'))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    await vi.waitFor(() => expect(policy.value).toBe(savedPolicy))
+    policy.value = targetPolicy
+    policy.dispatchEvent(new Event('change'))
+    custom.value = urls.join(', ')
+    custom.dispatchEvent(new Event('input'))
+    save.click()
+    expect(confirm).toHaveBeenCalledWith(MOBILE_CONTROL_MESSAGES.en.irohRelayConfirmRePair)
+    expect(requests).toEqual([])
+    expect(save.disabled).toBe(false)
+    confirm.mockReturnValue(true)
+    save.click()
+    await vi.waitFor(() => expect(requests).toEqual([{ mode: 'custom', policy: targetPolicy, urls, confirmRePair: true }]))
+  })
+
+  it('does not POST or confirm an unchanged canonical strict configuration, but allows adding a relay without confirmation', async () => {
+    const state = readyRemoteState()
+    let configuration = { ...state.providers.iroh.configuration, mode: 'custom', urls: ['https://old.example/'], policy: 'custom-only', policySupported: true }
+    const requests: unknown[] = []
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith('/relay')) {
+        const body = JSON.parse(String(init?.body))
+        requests.push(body)
+        configuration = { ...configuration, urls: body.urls }
+      }
+      return Response.json(String(input).endsWith('/control') || String(input).endsWith('/relay')
+        ? { ...state, providers: { iroh: { ...state.providers.iroh, configuration } } } : {})
+    })
+    const { doc, win } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    const confirm = vi.spyOn(win, 'confirm')
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const custom = relay.querySelector('input')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(custom.value).toBe('https://old.example/'))
+    custom.value = 'https://OLD.example, https://old.example/'
+    save.click()
+    expect(requests).toEqual([])
+    expect(confirm).not.toHaveBeenCalled()
+    custom.value = 'https://old.example/, https://new.example/'
+    save.click()
+    await vi.waitFor(() => expect(requests).toEqual([{ mode: 'custom', policy: 'custom-only', urls: ['https://old.example/', 'https://new.example/'] }]))
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('shows the explicit re-pair error from a rejected save and preserves editable controls', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).endsWith('/relay')) return Response.json({ error: 'iroh_relay_repair_required' }, { status: 409 })
+      return Response.json(String(input).endsWith('/control') ? remoteState([]) : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const custom = relay.querySelector('input')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(relay.querySelector('select')!.value).toBe('custom'))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    custom.value = 'https://new.example/'
+    save.click()
+    await vi.waitFor(() => expect(relay.allText()).toContain(MOBILE_CONTROL_MESSAGES.en.irohRelayRepairRequired))
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+  })
+
+  it('surfaces an invalid saved relay file and still sends a repair save for default', async () => {
+    const requests: unknown[] = []
+    const invalidState = {
+      ...remoteState([]),
+      providers: {
+        iroh: {
+          ...remoteState([]).providers.iroh,
+          configuration: {
+            ...remoteState([]).providers.iroh.configuration,
+            mode: 'default',
+            urls: [],
+            invalid: true,
+          },
+        },
+      },
+    }
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith('/relay')) {
+        requests.push(JSON.parse(String(init?.body)))
+        return Response.json({
+          ...remoteState([]),
+          providers: {
+            iroh: {
+              ...remoteState([]).providers.iroh,
+              configuration: { ...remoteState([]).providers.iroh.configuration, mode: 'default', urls: [] },
+            },
+          },
+        })
+      }
+      return Response.json(String(input).endsWith('/control') ? invalidState : {})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const mode = relay.querySelector('select')!
+    const save = relay.querySelectorAll('button').find(button => button.textContent === 'Save relay')!
+    await vi.waitFor(() => expect(relay.allText()).toContain(MOBILE_CONTROL_MESSAGES.en.irohRelayInvalid))
+    expect(mode.value).toBe('default')
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    save.click()
+    await vi.waitFor(() => expect(requests).toEqual([{ mode: 'default' }]))
+  })
+
   it('distinguishes DSH Mobile relay from iroh / n0 default across all eight locales', () => {
     for (const [locale, messages] of Object.entries(MOBILE_CONTROL_MESSAGES)) {
+      expect(messages.irohRelayHelp, locale).toContain('n0')
+      for (const key of ['irohRelayInfo', 'irohRelayPolicy', 'irohRelayMixed', 'irohRelayCustomOnly', 'irohRelayOnly', 'irohRelayPolicyRequired', 'irohRelayRePair', 'irohRelayConfirmRePair', 'irohRelayRepairRequired', 'irohProbeHome', 'irohProbeOk', 'irohProbeTls', 'irohProbeDisabled'] as const) {
+        expect(messages[key].trim().length, `${locale}.${key}`).toBeGreaterThan(0)
+      }
       expect(messages.irohRelayOfficial, locale).toContain('DSH Mobile')
       expect(messages.irohRelayOfficial, locale).not.toMatch(/\bofficial\b|官方|公式|공식|ufficiale|oficial|officiel|offiziell/iu)
       expect(messages.irohRelayDefault, locale).toMatch(/iroh/i)

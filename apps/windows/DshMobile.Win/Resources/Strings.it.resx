@@ -610,6 +610,9 @@ Verifica che il gateway sul computer sia in esecuzione e incolla di nuovo il lin
     <value>Timeout della connessione. Verifica che il gateway sul computer sia in esecuzione e raggiungibile, poi riprova.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>Questo abbinamento richiede una politica di relay rigorosa (--relay-policy). Aggiorna il client e usa la versione {0} o successiva del componente iroh.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>La versione attuale del componente iroh non supporta i relay personalizzati (--relay-url).
 

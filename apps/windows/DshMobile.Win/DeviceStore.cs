@@ -48,6 +48,10 @@ internal sealed class SavedDevice
     /// <summary>Optional relay origins from the pairing descriptor; empty keeps n0 relays.</summary>
     public string[] RelayUrls { get; set; } = [];
 
+    /// <summary>Only explicit pairing can select a strict relay policy.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RelayPolicy { get; init; }
+
     /// <summary>
     /// Manual position in the device list; lower comes first. Zero means "not arranged
     /// yet" - every record written before this field existed - so those rows keep the
@@ -85,6 +89,7 @@ internal sealed class SavedDevice
         CaDerBase64 = Convert.ToBase64String(descriptor.CaDer),
         RequiresCa = true, // the descriptor's CA is mandatory, never downgradeable
         RelayUrls = descriptor.RelayUrls ?? [],
+        RelayPolicy = descriptor.RelayPolicy,
         PairedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
     };
 
@@ -182,9 +187,11 @@ internal sealed class SavedDevice
             if (RelayUrls is null || RelayUrls.Length > PairingDescriptor.MaxRelayUrls ||
                 !RelayUrls.SequenceEqual(PairingDescriptor.NormalizeRelayUrls(RelayUrls)))
                 throw new FormatException("bad relay URLs");
+            PairingDescriptor.ValidateRelayPolicy(RelayPolicy, RelayUrls);
         }
         else
         {
+            if (RelayPolicy is not null) throw new FormatException("relayPolicy requires iroh");
             if (EndpointId != InstanceId) throw new FormatException("direct device key must be the instance id");
             if (Hostname.Length == 0 || Hostname.Any(c => c > 0x7f))
                 throw new FormatException("bad direct hostname");
@@ -209,6 +216,22 @@ internal sealed class SavedDevice
             throw new FormatException("CA fingerprint does not match instanceId");
         if (!CertificatePolicy.IsSelfSignedCa(Ca)) throw new FormatException("CA is not self-signed");
     }
+}
+
+/// <summary>Immutable request-time pairing and relay state; never logged.</summary>
+internal sealed record RelayUpdateSnapshot(
+    string EndpointId, string InstanceId, string DeviceId, string ProtectedDeviceToken,
+    string CaDerBase64, string? RelayPolicy, string[] RelayUrls)
+{
+    internal static RelayUpdateSnapshot Capture(SavedDevice device) => new(
+        device.EndpointId, device.InstanceId, device.DeviceId, device.ProtectedDeviceToken,
+        device.CaDerBase64, device.RelayPolicy, [.. device.RelayUrls]);
+
+    internal bool Matches(SavedDevice device) =>
+        EndpointId == device.EndpointId && InstanceId == device.InstanceId &&
+        DeviceId == device.DeviceId && ProtectedDeviceToken == device.ProtectedDeviceToken &&
+        CaDerBase64 == device.CaDerBase64 && RelayPolicy == device.RelayPolicy &&
+        RelayUrls.SequenceEqual(device.RelayUrls);
 }
 
 /// <summary>Atomic, tolerant store for the paired-computer list.</summary>
@@ -358,20 +381,38 @@ internal sealed class DeviceStore
     /// Update persisted relay URLs for an existing iroh device. Returns true when
     /// the stored list actually changed and was written to disk.
     /// </summary>
-    internal bool UpdateRelayUrls(string endpointId, string[] relayUrls, Action<string> log)
+    internal bool UpdateRelayUrls(
+        string endpointId, string[] relayUrls, Action<string> log, string? policy = null,
+        RelayUpdateSnapshot? expected = null)
     {
-        var normalized = PairingDescriptor.NormalizeRelayUrls(relayUrls);
         lock (_gate)
         {
             var device = _items.FirstOrDefault(d => d.EndpointId == endpointId && d.Channel == "iroh");
-            if (device is null || device.RelayUrls.SequenceEqual(normalized)) return false;
+            if (device is null || (expected is not null && !expected.Matches(device))) return false;
+            // Absence is the legacy mixed policy. A gateway may rotate URLs, never
+            // change the policy selected by the user's explicit pairing.
+            if (device.RelayPolicy is null ? policy is not (null or "mixed") : policy != device.RelayPolicy)
+                return false;
+            var normalized = PairingDescriptor.NormalizeRelayUrls(relayUrls);
+            if (device.RelayPolicy is not null)
+            {
+                try { PairingDescriptor.ValidateRelayPolicy(device.RelayPolicy, normalized); }
+                catch (FormatException error)
+                {
+                    log("ignored invalid strict irohRelay update: " + error.Message);
+                    return false;
+                }
+            }
+            if (device.RelayUrls.SequenceEqual(normalized)) return false;
+            var previous = device.RelayUrls;
             device.RelayUrls = normalized;
-            Save(log);
-            return true;
+            if (Save(log)) return true;
+            device.RelayUrls = previous;
+            return false;
         }
     }
 
-    private void Save(Action<string> log)
+    private bool Save(Action<string> log)
     {
         try
         {
@@ -381,7 +422,12 @@ internal sealed class DeviceStore
             var temporary = _path + ".tmp";
             File.WriteAllText(temporary, json, new UTF8Encoding(false));
             File.Move(temporary, _path, overwrite: true);
+            return true;
         }
-        catch (Exception error) { log("device store save failed: " + error.Message); }
+        catch (Exception error)
+        {
+            log("device store save failed: " + error.Message);
+            return false;
+        }
     }
 }

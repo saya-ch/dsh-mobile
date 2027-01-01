@@ -118,6 +118,8 @@
     <string name="background_notifications_connecting_text">Öffnen Sie DSH, um es erneut zu versuchen oder Erinnerungen zu verwalten</string>
     <string name="background_notifications_done_title">Aufgabe abgeschlossen</string>
     <string name="background_notifications_done_body">Ihre DSH-Aufgabe ist abgeschlossen</string>
+    <string name="background_notifications_prompt_title">Aufgabe erfordert Eingabe</string>
+    <string name="background_notifications_prompt_body">Ihre DSH-Aufgabe benötigt eine Antwort</string>
     <string name="task_notifications_enabled">Aufgabenbenachrichtigungen aktiviert.</string>
     <string name="task_notifications_denied">Aufgabenbenachrichtigungen bleiben deaktiviert. Sie können es in den DSH-Einstellungen unter „Allgemein“ erneut versuchen.</string>
     <string name="paired_devices_title">Gekoppelte Computer</string>
@@ -306,6 +308,12 @@
     <string name="widget_task_notice_done_title">Aufgabe abgeschlossen</string>
     <string name="widget_task_notice_failed_title">Aufgabe fehlgeschlagen</string>
     <string name="widget_task_notice_cancelled_title">Aufgabe abgebrochen</string>
+    <string name="widget_task_notice_failed_body">Ihre DSH-Aufgabe ist fehlgeschlagen</string>
+    <string name="widget_task_notice_cancelled_body">Ihre DSH-Aufgabe wurde abgebrochen</string>
+    <string name="task_reminder_privacy_title">Allgemeine Aufgabenerinnerungen</string>
+    <string name="task_reminder_privacy_on">Ein</string>
+    <string name="task_reminder_privacy_off">Aus</string>
+    <string name="task_reminder_privacy_description">Zeigt in Aufgabenerinnerungen nur allgemeinen Text ohne Sitzungstitel oder Antwortauszüge an. Aufgabeninsel und Widgets funktionieren weiterhin.</string>
     <string name="task_island_title">Aufgabeninsel</string>
     <string name="task_island_on">Ein</string>
     <string name="task_island_off">Aus</string>

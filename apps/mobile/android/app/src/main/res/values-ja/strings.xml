@@ -117,6 +117,8 @@
     <string name="background_notifications_connecting_text">DSH を開いて再試行するか、リマインダーを管理してください</string>
     <string name="background_notifications_done_title">タスクが完了しました</string>
     <string name="background_notifications_done_body">DSH のタスクが完了しました</string>
+    <string name="background_notifications_prompt_title">タスクが入力待ちです</string>
+    <string name="background_notifications_prompt_body">DSH のタスクで応答が必要です</string>
     <string name="task_notifications_enabled">タスク通知を有効にしました。</string>
     <string name="task_notifications_denied">タスク通知は無効のままです。DSH の「一般」設定から再度お試しください。</string>
     <string name="paired_devices_title">ペアリング済みのコンピューター</string>
@@ -305,6 +307,12 @@
     <string name="widget_task_notice_done_title">タスク完了</string>
     <string name="widget_task_notice_failed_title">タスク失敗</string>
     <string name="widget_task_notice_cancelled_title">タスクをキャンセルしました</string>
+    <string name="widget_task_notice_failed_body">DSH のタスクが失敗しました</string>
+    <string name="widget_task_notice_cancelled_body">DSH のタスクがキャンセルされました</string>
+    <string name="task_reminder_privacy_title">汎用タスク通知テキスト</string>
+    <string name="task_reminder_privacy_on">オン</string>
+    <string name="task_reminder_privacy_off">オフ</string>
+    <string name="task_reminder_privacy_description">タスク通知にセッション名や返信の抜粋を表示せず、汎用テキストのみを表示します。タスクアイランドとウィジェットはそのまま動作します。</string>
     <string name="task_island_title">タスクアイランド</string>
     <string name="task_island_on">オン</string>
     <string name="task_island_off">オフ</string>

@@ -610,6 +610,9 @@ Vérifier que la passerelle de l’ordinateur est en cours d’exécution, puis 
     <value>Délai de connexion dépassé. Vérifier que la passerelle de l’ordinateur est en cours d’exécution et joignable, puis réessayer.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>Cet appairage exige une politique de relais stricte (--relay-policy). Mettez à jour le client et utilisez la version {0} ou ultérieure du composant iroh.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>La version actuelle du composant iroh ne prend pas en charge les relais personnalisés (--relay-url).
 

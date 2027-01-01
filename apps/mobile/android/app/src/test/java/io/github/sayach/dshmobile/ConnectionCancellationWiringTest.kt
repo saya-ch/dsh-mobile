@@ -229,7 +229,9 @@ class ConnectionCancellationWiringTest {
     @Test fun stoppingRecoveryPreventsLateBrowserFailuresFromOpeningAnotherConnection() {
         val source = activitySource()
         val start = method(source, "startConnectionAttempt")
-        assertTrue(start.contains("if (preserveBrowser != null && webView === preserveBrowser) recoveryStoppedBrowser = preserveBrowser"))
+        assertTrue(start.contains("if (preserveBrowser != null && webView === preserveBrowser) {"))
+        assertTrue(start.contains("recoveryStoppedBrowser = preserveBrowser"))
+        assertTrue(start.contains("if (reason == ConnectionAttemptController.Reason.CANCELLED) recoveryCancelledBrowser = preserveBrowser"))
         assertTrue(start.contains("cancelAutomaticRecovery()"))
         assertTrue(start.contains("invalidateRestoreAttempts(if (reason == ConnectionAttemptController.Reason.TIMED_OUT) \"timeout\" else \"cancelled\")"))
         assertTrue(start.contains("invalidatePairingAttempts()"))

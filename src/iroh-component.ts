@@ -17,7 +17,7 @@ import { compareIrohVersions } from './iroh-relay-config.js'
 /** How long the stream may deliver nothing before the attempt is abandoned. */
 const IDLE_TIMEOUT_MS = 120_000
 const STRICT_IROH_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
-export const IROH_VERSION = '0.1.0-alpha.3'
+export const IROH_VERSION = '0.1.0-alpha.5'
 export const IROH_DOWNLOAD_PAGE = 'https://www.npmjs.com/package/dsh-mobile-iroh'
 export const IROH_RELEASE_PAGE = 'https://github.com/saya-ch/dsh-mobile-iroh/releases'
 
@@ -35,36 +35,36 @@ export interface IrohArtifact {
 }
 
 // Only independently verified official assets enter this source-owned catalog.
-// The bytes are the companion 0.1.0-alpha.3 release payloads, served verbatim
+// The bytes are the companion 0.1.0-alpha.5 release payloads, served verbatim
 // by the npm CDN; the SHA-256 pins make the mirror irrelevant to trust.
 export const IROH_COMPONENT_RELEASES: Readonly<Record<string, IrohArtifact>> = Object.freeze({
   'linux-x64': Object.freeze({
     version: IROH_VERSION, platform: 'linux', arch: 'x64', executableName: 'dsh-mobile-iroh-host-linux-x64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-linux-x64',
-    downloadBytes: 24775016, executableBytes: 24775016,
-    downloadSha256: '6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2',
-    executableSha256: '6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/dsh-mobile-iroh-host-linux-x64',
+    downloadBytes: 25794888, executableBytes: 25794888,
+    downloadSha256: '061f5174763b02343271ae2f907e99877fca00aa83aa4f5809966eaba8096e86',
+    executableSha256: '061f5174763b02343271ae2f907e99877fca00aa83aa4f5809966eaba8096e86',
   }),
   'win32-x64': Object.freeze({
     version: IROH_VERSION, platform: 'win32', arch: 'x64', executableName: 'dsh-mobile-iroh-host-win32-x64.exe',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-win32-x64.exe',
-    downloadBytes: 15151616, executableBytes: 15151616,
-    downloadSha256: '86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b',
-    executableSha256: '86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/dsh-mobile-iroh-host-win32-x64.exe',
+    downloadBytes: 16056320, executableBytes: 16056320,
+    downloadSha256: 'fb1378f3c05d6b8b0119fcf2e1efc2c493cf12d82ae8ac152dc04ee139f0454d',
+    executableSha256: 'fb1378f3c05d6b8b0119fcf2e1efc2c493cf12d82ae8ac152dc04ee139f0454d',
   }),
   'darwin-x64': Object.freeze({
     version: IROH_VERSION, platform: 'darwin', arch: 'x64', executableName: 'dsh-mobile-iroh-host-darwin-x64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-darwin-x64',
-    downloadBytes: 18409320, executableBytes: 18409320,
-    downloadSha256: 'f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58',
-    executableSha256: 'f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/dsh-mobile-iroh-host-darwin-x64',
+    downloadBytes: 19295224, executableBytes: 19295224,
+    downloadSha256: '8ed454cd0ec46b6dc77ffc460f473f71fa1a73684cedef32f4a34fe58325918a',
+    executableSha256: '8ed454cd0ec46b6dc77ffc460f473f71fa1a73684cedef32f4a34fe58325918a',
   }),
   'darwin-arm64': Object.freeze({
     version: IROH_VERSION, platform: 'darwin', arch: 'arm64', executableName: 'dsh-mobile-iroh-host-darwin-arm64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-darwin-arm64',
-    downloadBytes: 17959312, executableBytes: 17959312,
-    downloadSha256: 'c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2',
-    executableSha256: 'c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/dsh-mobile-iroh-host-darwin-arm64',
+    downloadBytes: 18854976, executableBytes: 18854976,
+    downloadSha256: '0b48dd2102ac6209a7c92b1bdb91355351a41bfd86f1d613a904ede3a5440634',
+    executableSha256: '0b48dd2102ac6209a7c92b1bdb91355351a41bfd86f1d613a904ede3a5440634',
   }),
 })
 

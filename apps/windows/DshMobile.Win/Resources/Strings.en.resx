@@ -610,6 +610,9 @@ Make sure the gateway is running on the computer and paste that computer's curre
     <value>Connection timed out. Make sure the gateway on the computer is running and reachable, then retry.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>This pairing requires a strict relay policy (--relay-policy). Update the client and use iroh component version {0} or later.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>The current iroh component version does not support custom relays (--relay-url).
 

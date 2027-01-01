@@ -111,23 +111,23 @@ describe('iroh component manager', () => {
     await expect(manager.purge()).resolves.toMatchObject({ installed: false })
   })
   it('pins exactly the published sidecar releases', () => {
-    expect(IROH_VERSION).toBe('0.1.0-alpha.3')
+    expect(IROH_VERSION).toBe('0.1.0-alpha.5')
     expect(Object.keys(IROH_COMPONENT_RELEASES).sort()).toEqual(['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'])
     for (const [target, release] of Object.entries(IROH_COMPONENT_RELEASES)) {
       const [platform, arch] = target.split('-')
       expect(release.platform).toBe(platform)
       expect(release.arch).toBe(arch)
       expect(release.version).toBe(IROH_VERSION)
-      expect(release.downloadUrl.startsWith('https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/')).toBe(true)
+      expect(release.downloadUrl.startsWith('https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.5/native/')).toBe(true)
       expect(release.downloadBytes).toBeGreaterThan(1_000_000)
       expect(release.downloadBytes).toBe(release.executableBytes)
       expect(release.downloadSha256).toMatch(/^[a-f0-9]{64}$/)
       expect(release.executableSha256).toBe(release.downloadSha256)
     }
     expect(IROH_COMPONENT_RELEASES['win32-x64']!.executableName).toBe('dsh-mobile-iroh-host-win32-x64.exe')
-    expect(IROH_COMPONENT_RELEASES['win32-x64']!.downloadBytes).toBe(15151616)
+    expect(IROH_COMPONENT_RELEASES['win32-x64']!.downloadBytes).toBe(16056320)
     expect(IROH_COMPONENT_RELEASES['linux-x64']!.executableName).toBe('dsh-mobile-iroh-host-linux-x64')
-    expect(IROH_COMPONENT_RELEASES['linux-x64']!.downloadBytes).toBe(24775016)
+    expect(IROH_COMPONENT_RELEASES['linux-x64']!.downloadBytes).toBe(25794888)
   })
 
   it('reports unsupported platforms closed', async () => {

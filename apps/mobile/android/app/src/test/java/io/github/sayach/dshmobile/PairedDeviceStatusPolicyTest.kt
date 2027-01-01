@@ -161,6 +161,56 @@ class PairedDeviceStatusPolicyTest {
     }
 
     @Test
+    fun reachableProbeCannotReplaceOrClearStrictRelayBindings() {
+        for (policy in IrohRelayPolicy.entries) {
+            val binding = IrohDeviceBinding("d".repeat(64), 48443, listOf("https://old.example.com/"), policy)
+            val record = requested.copy(origin = binding.origin, iroh = binding)
+            for (urls in listOf(null, emptyList(), listOf("https://new.example.com/"))) {
+                val result = PairedDeviceStatusPolicy.applyProbe(
+                    record, record, probe.copy(origin = binding.origin, irohRelayUrls = urls), null, 2_000L,
+                )
+                assertEquals(PairedDeviceStatus.REACHABLE, result.status)
+                assertEquals(binding, result.iroh)
+            }
+        }
+    }
+
+    @Test
+    fun aLateProbeCannotOverwriteANewerIrohBinding() {
+        val binding = IrohDeviceBinding("d".repeat(64), 48443, listOf("https://old.example.com/"), IrohRelayPolicy.CUSTOM_ONLY)
+        val original = requested.copy(origin = binding.origin, iroh = binding)
+        val late = probe.copy(origin = binding.origin, irohRelayUrls = listOf("https://late.example.com/"), irohRelayPolicy = "custom-only")
+        for (newerBinding in listOf(binding.copy(relayUrls = listOf("https://newer.example.com/")), binding.copy(relayPolicy = IrohRelayPolicy.RELAY_ONLY))) {
+            val current = original.copy(iroh = newerBinding)
+            assertFalse(PairedDeviceStatusPolicy.mayApplyResult(current, original))
+            assertSame(current, PairedDeviceStatusPolicy.applyProbe(current, original, late, null, 2_000L))
+        }
+    }
+
+    @Test
+    fun reachableProbeUpdatesStrictNodesOnlyWithMatchingPolicyAttestation() {
+        for (policy in IrohRelayPolicy.entries) {
+            val binding = IrohDeviceBinding("d".repeat(64), 48443, listOf("https://old.example.com/"), policy)
+            val record = requested.copy(origin = binding.origin, iroh = binding)
+            val nodes = listOf("https://new.example.com/")
+            val attested = probe.copy(origin = binding.origin, irohRelayUrls = nodes, irohRelayPolicy = policy.wireName)
+            val synced = PairedDeviceStatusPolicy.applyProbe(record, record, attested, null, 2_000L)
+            assertEquals(binding.copy(relayUrls = nodes), synced.iroh)
+            assertEquals(PairedDeviceStatus.REACHABLE, synced.status)
+            for (wrong in listOf("mixed", "unknown") + IrohRelayPolicy.entries.filter { it != policy }.map { it.wireName }) {
+                assertEquals(binding, PairedDeviceStatusPolicy.applyProbe(record, record, attested.copy(irohRelayPolicy = wrong), null, 2_000L).iroh)
+            }
+            for (invalid in listOf(emptyList(), listOf("https://relay.saya.work/"))) {
+                assertEquals(binding, PairedDeviceStatusPolicy.applyProbe(record, record, attested.copy(irohRelayUrls = invalid), null, 2_000L).iroh)
+            }
+        }
+        val mixedBinding = IrohDeviceBinding("d".repeat(64), 48443, listOf("https://old.example.com/"))
+        val mixed = requested.copy(origin = mixedBinding.origin, iroh = mixedBinding)
+        assertEquals(mixedBinding, PairedDeviceStatusPolicy.applyProbe(mixed, mixed, probe.copy(origin = mixedBinding.origin,
+            irohRelayUrls = listOf("https://new.example.com/"), irohRelayPolicy = "custom-only"), null, 2_000L).iroh)
+    }
+
+    @Test
     fun nonReachableOrNonIrohProbesLeaveIrohBindingUntouched() {
         val initialRelays = listOf("https://old.example.com/")
         val irohBinding = IrohDeviceBinding("d".repeat(64), 48443, initialRelays)

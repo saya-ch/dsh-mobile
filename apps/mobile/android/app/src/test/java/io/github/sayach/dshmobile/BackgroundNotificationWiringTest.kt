@@ -106,4 +106,41 @@ class BackgroundNotificationWiringTest {
         val publisher = source("java/io/github/sayach/dshmobile/TaskNotificationPublisher.kt")
         assertTrue(publisher.contains("data = Uri.parse(NativeBridgePolicy.notificationIntentData(tag))"))
     }
+
+    @Test
+    fun taskReminderPrivacyAndDedupeAreWiredAcrossAllPublishers() {
+        val publisher = source("java/io/github/sayach/dshmobile/TaskNotificationPublisher.kt")
+        assertTrue(publisher.contains(".setOnlyAlertOnce(true)"))
+        val publishing = publisher.substringAfter("fun post(").substringBefore("internal fun cancelLegacyRecord")
+        assertTrue(publishing.contains("if (!canPost(context)) return false"))
+        assertTrue(publishing.indexOf("ensureChannel(context, manager)") < publishing.indexOf("if (!canPost(context)) return false"))
+        assertTrue(publishing.indexOf("manager.notify(") < publishing.indexOf("return true"))
+
+        val live = source("java/io/github/sayach/dshmobile/TaskProgressLiveUpdate.kt")
+        val post = live.substringAfter("private fun postCompletion(").substringBefore("private fun completionToken(")
+        assertFalse(post.contains("isConnectedFor("))
+        assertTrue(post.contains("BackgroundTaskNotification.alreadyDelivered("))
+        assertTrue(post.contains(".setVisibility(NotificationCompat.VISIBILITY_PRIVATE)"))
+        assertTrue(post.contains("BackgroundTaskNotification.progressBody("))
+        assertTrue(live.contains("service.getBoolean(\"generic_text\", false)"))
+
+        val service = source("java/io/github/sayach/dshmobile/BackgroundNotificationService.kt")
+        val notifyTask = service.substringAfter("private fun notifyTask(").substringBefore("private val localeResources")
+        assertTrue(notifyTask.contains("val genericOnly = isGenericReminderText(this)"))
+        assertTrue(notifyTask.contains("genericOnly,"))
+        assertTrue(notifyTask.contains("stillBound = { canDeliverTask(record, source) }"))
+        assertTrue(notifyTask.contains("TaskProgressLiveUpdate.deliverBackgroundCompletion(this, sessionId, turn, record, source,"))
+        assertTrue(service.contains("replay = event == \"task-progress-snapshot\""))
+        assertTrue(notifyTask.contains("recordFailure(\"notify:failed\")"))
+
+        val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
+        assertTrue(activity.contains("showTaskReminderPrivacySettings()"))
+        assertTrue(activity.contains("private fun showTaskReminderPrivacySettings()"))
+        assertTrue(activity.contains("R.string.task_reminder_privacy_on"))
+        assertTrue(activity.contains("R.string.task_reminder_privacy_off"))
+        assertTrue(activity.contains("BackgroundNotificationService.setGenericReminderText(this, index == 1)"))
+
+        val bridge = source("java/io/github/sayach/dshmobile/NativeBridge.kt")
+        assertTrue(bridge.contains("BackgroundTaskNotification.bridgeNotificationText("))
+    }
 }

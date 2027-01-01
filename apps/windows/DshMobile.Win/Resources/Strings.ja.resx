@@ -610,6 +610,9 @@ Windows クライアントを最新バージョンにアップデートしてく
     <value>接続がタイムアウトしました。コンピューター側のゲートウェイが実行中で到達できることを確認してから、再試行してください。</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>このペアリングには厳格なリレーポリシー（--relay-policy）が必要です。クライアントを更新し、iroh コンポーネントのバージョン {0} 以降を使用してください。</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>現在の iroh コンポーネントのバージョンはカスタムリレー（--relay-url）に対応していません。
 

@@ -4,6 +4,30 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+- **Connection diagnostics**: Handle socket errors after an HTTP CONNECT proxy hands off the tunnel, so a failed relay probe reports an error and releases the socket.
+- **Windows updates**: Check for updates quietly on startup and give manual checks priority. Offer in-place updates when both the installer and its checksum are available. Clean up interrupted downloads and failed verification attempts.
+
+- **Desktop settings**: Open **Mobile access** from Settings and choose whether to show its shortcut at the bottom of the sidebar. The shortcut is visible by default and stays available when the host lacks the settings section. The preference is local to the desktop origin. Thanks to [@leopold7](https://github.com/leopold7) for [#637](https://github.com/saya-ch/dsh-mobile/issues/637).
+
+### iroh strict relay policies & connection continuity (`dsh-mobile-iroh@0.1.0-alpha.5` published and pinned)
+
+- **Published sidecar pin**: `dsh-mobile-iroh@0.1.0-alpha.5` is now published and pinned across all four platforms (`win32-x64`, `linux-x64`, `darwin-x64`, `darwin-arm64`), folding in the unpublished `0.1.0-alpha.4` intermediate (`--relay-fallback-n0`, in-place `network-change`). Older installed copies (`< 0.1.0-alpha.5`) surface **Update official component** in the panel.
+- **Strict relay policies & migration**: add `custom-only` and `relay-only` policies (`StrictRoutes`, `--relay-policy`, and non-downgrading ALPNs `dsh-mobile-iroh/1/custom-only` and `dsh-mobile-iroh/1/relay-only`), `ALPN_DRAIN` (`dsh-mobile-iroh/1-drain`) stream draining during official n0 migration, opt-in `--relay-probes` diagnostics events (`relay-probes` / `providers.iroh.relayProbes`), multi-relay failover with quarantine/backoff, and fail-closed handling for corrupt `relay.json` (`invalid: true` until repaired via panel/API). Destructive strict-policy changes or node removals require `confirmRePair: true` (otherwise `409 iroh_relay_repair_required`).
+- **Connection continuity & keep-alive**:
+  - **Host (`iroh-host`)**: handle in-place `network-change` on `host` and `phone-sim` stdin, reset DNS and reprobe on wake, watch OS interface changes, and fix wake retry behavior.
+  - **Gateway**: enable TCP keep-alive (`setKeepAlive(true, 20_000)`) on WebSocket client and upstream sockets in both compressed and uncompressed modes. Ping clients on compressed WebSocket bridges and close unresponsive connections.
+  - **Android**: add bounded in-place QUIC self-healing, react to `home_relay_status` changes, tear down dead carriers, handle `onLinkPropertiesChanged`, and fix `LatestProbeScheduler` cancellation/coalescing.
+  - **Windows**: add a 45 s `HeartbeatReadTimeout` in `BackgroundEventWatcher`, enable TCP keep-alive, support `phone-sim` stdin `network-change`, use non-destructive reconnect, and react to `NetworkAvailabilityChanged` with a direct resume probe.
+- **Backward compatibility**: keep `--relay-probes` and `--relay-recovery` opt-in, omit `relayPolicy` from `mixed` / `default` descriptors, and preserve `X-DSH-Mobile-Iroh-Relay: 1` compatibility while supporting `X-DSH-Mobile-Iroh-Relay-Policy: 1` (and `X-DSH-Mobile-Iroh-Relay: 2`).
+- **Pending before GA**: real-device Wi-Fi↔5G verification, enterprise VPN packet-capture verification, and live public Hong Kong relay fallback verification remain pending.
+
+### Android
+
+- Serialize completion delivery and its receipt on the main thread. Recover completion reminders from a reconnect snapshot when a previous attempt was observed, and retain bounded history across ordinary background-reminder disable. Legacy `task-notify` events without attempt timestamps still cannot distinguish an unseen retry from a duplicate after cache eviction; real HyperOS/watch verification remains pending.
+- Wake the latest deferred network probe when ordinary work releases the shared executor instead of leaving the last network event stalled.
+
+- Use a single completion publisher when Background task reminders are active: `TaskProgressLiveUpdate` yields `DONE` delivery while preserving `FAILED`/`CANCELLED`, applies `setOnlyAlertOnce(true)` and `VISIBILITY_PRIVATE`, and records background completion so later polls or disabling reminders do not repost. Add the **Generic task reminders** privacy option in Android Settings ([#629](https://github.com/saya-ch/dsh-mobile/issues/629), reported by `@pufpaf415-coder`).
+
 ## Windows 0.1.10 - 2026-12-30
 
 ### Windows client (`windows-v*` track)

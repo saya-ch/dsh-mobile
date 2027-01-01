@@ -610,6 +610,9 @@ Confirma que la puerta de enlace de la computadora esté en ejecución y vuelve 
     <value>Se agotó el tiempo de espera de la conexión. Confirma que la puerta de enlace en la computadora esté ejecutándose y accesible, y vuelve a intentarlo.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>Este emparejamiento requiere una política de relay estricta (--relay-policy). Actualiza el cliente y usa la versión {0} o posterior del componente iroh.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>La versión actual del componente iroh no admite relays personalizados (--relay-url).
 

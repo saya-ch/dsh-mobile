@@ -528,6 +528,7 @@ internal object TaskProgressLiveUpdate {
         return listOf(
             devices.getString("payload", null), devices.getString("iv", null),
             service.getBoolean("enabled", false), service.getString("device", null),
+            service.getBoolean("generic_text", false),
             locale.getString("last_device_key", null), widget.getString("device", null),
             widget.getString(TaskProgressWidgetStore.KEY_SNAPSHOT, null),
             widget.getString(TaskCompletionReadStore.KEY_READ_RECEIPTS, null),
@@ -615,7 +616,8 @@ internal object TaskProgressLiveUpdate {
         val receipts = TaskCompletionReadStore(app)
         val completed = progress?.tasks.orEmpty().filter { task ->
             task.parentSessionId == null && task.state in setOf(WidgetTaskState.DONE, WidgetTaskState.FAILED, WidgetTaskState.CANCELLED) &&
-                !(task.state == WidgetTaskState.DONE && receipts.isRead(task, selected?.key.orEmpty())) &&
+                !(task.state == WidgetTaskState.DONE && (receipts.isRead(task, selected?.key.orEmpty()) ||
+                    store.isHistorical(task, selected?.key.orEmpty()))) &&
                 current?.tasks.orEmpty().none { TaskProgressWidgetModel.supersedesCompletion(it, task) }
         }.sortedBy { it.updatedAt }
         return Runnable {
@@ -758,6 +760,92 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
+    /** Serialize the delivery check, notification and receipt with progress publication on main. */
+    internal fun deliverBackgroundCompletion(
+        context: Context, sessionId: String, turn: Int, record: PairedDeviceRecord,
+        source: TaskProgressWidgetStore.Source, stillBound: () -> Boolean, post: () -> Boolean,
+    ) {
+        val deviceKey = record.key
+        if (deviceKey.isEmpty()) return
+        val app = context.applicationContext
+        val epoch = completionGeneration
+        val store = TaskProgressWidgetStore(app)
+        fun prepare(): Runnable {
+            val inputs = renderInputs(app)
+            val snapshot = store.loadSnapshot()
+            if (!stillBound() || !BackgroundTaskNotification.acceptsCompletion(snapshot?.progress, sessionId, turn)) {
+                return Runnable { }
+            }
+            return Runnable {
+                if (epoch != completionGeneration || !store.isGenerationCurrent(source)) return@Runnable
+                if (!BackgroundNotificationService.isEnabled(app) ||
+                    BackgroundNotificationService.boundDeviceKey(app) != deviceKey || !record.isUsable()
+                ) return@Runnable
+                if (inputs != renderInputs(app)) {
+                    completionQueue.submit { prepare() }
+                    return@Runnable
+                }
+                val baseKey = BackgroundTaskNotification.tag(sessionId, turn)
+                val key = BackgroundTaskNotification.scopedTag(baseKey, deviceKey)
+                val cached = snapshot?.takeIf { it.deviceKey == deviceKey }?.progress?.tasks?.firstOrNull {
+                    it.sessionId == sessionId && it.turn == turn && it.parentSessionId == null
+                }
+                val prefs = preferences(app)
+                val hasPerKey = prefs.contains("completion_state:$key")
+                val latestKey = prefs.getString(KEY_COMPLETION, null)
+                val recorded = hasPerKey || latestKey == key
+                val previousState = when {
+                    hasPerKey -> prefs.getString("completion_state:$key", null)
+                    latestKey == key -> prefs.getString(KEY_COMPLETION_STATE, null)
+                    else -> null
+                }
+                val observedAttempt = when {
+                    hasPerKey -> prefs.getLong("completion_attempt:$key", -1L)
+                    latestKey == key -> prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
+                    else -> -1L
+                }
+                val existingUpdatedAt = when {
+                    hasPerKey -> prefs.getLong("completion_updated_at:$key", -1L)
+                    latestKey == key -> prefs.getLong("completion_updated_at", -1L)
+                    else -> -1L
+                }
+                val legacyBaseMatch = prefs.getString("legacy_completion", null) == baseKey
+                val legacyState = if (legacyBaseMatch) prefs.getString("legacy_completion_state", null) else null
+                val legacyAttempt = if (legacyBaseMatch) prefs.getLong("legacy_completion_attempt", -1L) else -1L
+                val existingRetry = prefs.getLong("completion_retry:$key", -1L)
+                val decision = BackgroundTaskNotification.decideBackgroundCompletionRecord(
+                    deviceKey = deviceKey,
+                    cached = cached,
+                    recorded = recorded,
+                    previousState = previousState,
+                    observedAttempt = observedAttempt,
+                    existingUpdatedAt = existingUpdatedAt,
+                    existingRetry = existingRetry,
+                    legacyBaseMatch = legacyBaseMatch,
+                    legacyState = legacyState,
+                    legacyAttempt = legacyAttempt,
+                )
+                if (decision is BackgroundTaskNotification.BackgroundCompletionRecordDecision.Write) {
+                    if (!post()) return@Runnable
+                    prefs.edit().apply {
+                        putString("completion_state:$key", decision.token)
+                        putLong("completion_attempt:$key", decision.attempt)
+                        if (decision.updatedAt != null) {
+                            putLong("completion_updated_at:$key", decision.updatedAt)
+                        } else {
+                            remove("completion_updated_at:$key")
+                        }
+                        if (decision.clearRetry) {
+                            remove("completion_retry:$key")
+                        }
+                    }.apply()
+                }
+            }
+        }
+        val work = prepare()
+        if (Looper.myLooper() == Looper.getMainLooper()) work.run() else mainHandler.post(work)
+    }
+
     /** Keep one record per computer and turn. Only a new attempt or corrected outcome may replace it. */
     private fun postCompletion(
         context: Context, manager: NotificationManager, recent: WidgetTask, deviceKey: String?, sequence: Long,
@@ -795,7 +883,6 @@ internal object TaskProgressLiveUpdate {
             // attempt must not replace it, and a legacy bare state belongs to the earlier one.
             val observed = if (hasPerKey) prefs.getLong("completion_attempt:$key", -1L)
                 else prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
-            val retryAllowed = retry && (observed < 0L || recent.startedAt > observed)
             // Do not let an earlier terminal copy undo a newer correction of this attempt.
             if (recent.startedAt == observed && recent.updatedAt < prefs.getLong("completion_updated_at:$key", -1L)) {
                 publishedCompletions[key] = sequence
@@ -809,7 +896,6 @@ internal object TaskProgressLiveUpdate {
             }
             // An equal start/update pair is the model's fallback, not an attempt identity:
             // a repeated snapshot of the same closed turn must stay dismissed.
-            val newer = observed >= 0L && recent.startedAt > observed && recent.startedAt != recent.updatedAt
             val previous = if (hasPerKey) prefs.getString("completion_state:$key", null)
                 else prefs.getString(KEY_COMPLETION_STATE, null)
             // Keep a settled failure or cancellation when a same-millisecond DONE replays after the task left cache.
@@ -819,28 +905,23 @@ internal object TaskProgressLiveUpdate {
                 publishedCompletions[key] = sequence
                 return
             }
-            val token = completionToken(recent)
-            if (!retryAllowed && !newer && previous == token) {
+            if (BackgroundTaskNotification.alreadyDelivered(
+                    recent, previous, observed, prefs.getLong("completion_retry:$key", -1L),
+                )) {
                 publishedCompletions[key] = sequence
                 return
-            }
-            if (!retryAllowed && !newer && observed < 0L) {
-                // An older version stored only the outcome, or nothing. Keep the same
-                // attempt dismissed, but let a corrected outcome replace its text.
-                if (previous != null && !previous.contains(':') && previous == recent.state.name) {
-                    publishedCompletions[key] = sequence
-                    return
-                }
-                if (previous == null && recent.state == WidgetTaskState.DONE) {
-                    publishedCompletions[key] = sequence
-                    return
-                }
             }
         }
         val title = when (recent.state) {
             WidgetTaskState.FAILED -> R.string.widget_task_notice_failed_title
             WidgetTaskState.CANCELLED -> R.string.widget_task_notice_cancelled_title
             WidgetTaskState.DONE -> R.string.widget_task_notice_done_title
+            else -> return
+        }
+        val genericBody = when (recent.state) {
+            WidgetTaskState.FAILED -> R.string.widget_task_notice_failed_body
+            WidgetTaskState.CANCELLED -> R.string.widget_task_notice_cancelled_body
+            WidgetTaskState.DONE -> R.string.background_notifications_done_body
             else -> return
         }
         val resources = LocalePreference.resources(context)
@@ -854,12 +935,19 @@ internal object TaskProgressLiveUpdate {
         val notification = NotificationCompat.Builder(context, NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(resources.getString(title))
-            .setContentText(recent.title)
+            .setContentText(
+                BackgroundTaskNotification.progressBody(
+                    recent.title,
+                    resources.getString(genericBody),
+                    BackgroundNotificationService.isGenericReminderText(context),
+                ),
+            )
             .setAutoCancel(true)
             .setOngoing(false)
             .setOnlyAlertOnce(true)
             .setShowWhen(true)
             .setWhen(recent.updatedAt)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
             .setContentIntent(TaskNotificationPublisher.contentIntent(
                 context, baseKey, BackgroundNotificationService.sessionRoute(recent.sessionId), deviceKey,
@@ -898,9 +986,7 @@ internal object TaskProgressLiveUpdate {
      * The model fills a missing `startedAt` from `updatedAt`, so an equal pair is not usable
      * as attempt identity: a repeated snapshot of the same closed turn must stay dismissed.
      */
-    private fun completionToken(task: WidgetTask): String =
-        if (task.startedAt == task.updatedAt) task.state.name
-        else task.state.name + ":" + task.startedAt
+    private fun completionToken(task: WidgetTask): String = BackgroundTaskNotification.completionToken(task)
 
     /** The notification body opens the App; the detailed task list stays an explicit action. */
     private fun openApp(context: Context, requestCode: Int): PendingIntent =

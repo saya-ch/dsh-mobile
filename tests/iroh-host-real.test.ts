@@ -5,13 +5,16 @@ import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { restrictPrivateDirectory } from '../src/private-file.js'
+
 const run = promisify(execFile)
+const fixtureBase = process.platform === 'win32' && process.env.USERPROFILE ? resolve(process.env.USERPROFILE) : resolve(tmpdir())
 const roots: string[] = []
 const prefix = 'dsh-mobile-iroh-host-real-'
 
 afterEach(async () => {
   for (const root of roots.splice(0)) {
-    if (resolve(root) === root && basename(root).startsWith(prefix) && resolve(root, '..') === resolve(tmpdir())) {
+    if (resolve(root) === root && basename(root).startsWith(prefix) && resolve(root, '..') === fixtureBase) {
       await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
     } else throw new Error('Refusing to remove an unowned fixture')
   }
@@ -33,8 +36,10 @@ afterEach(async () => {
 describe.skipIf(!process.env.DSH_IROH_SIDECAR)('real iroh sidecar identity', () => {
   it('resolves a 64-hex endpoint identity in an owned private directory', async () => {
     const executable = process.env.DSH_IROH_SIDECAR!
-    const dataDirectory = await mkdtemp(join(tmpdir(), prefix))
+    const dataDirectory = await mkdtemp(join(fixtureBase, prefix))
     roots.push(dataDirectory)
+    // Match the controller's private storage setup on Windows, including the DACL.
+    await restrictPrivateDirectory(dataDirectory)
     const { stdout } = await run(executable, ['--lang', 'en', 'id', '--data-dir', dataDirectory], {
       windowsHide: true,
       timeout: 60_000,

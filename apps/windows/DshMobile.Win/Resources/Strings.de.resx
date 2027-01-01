@@ -610,6 +610,9 @@ Bitte prüfen Sie, ob das Gateway auf dem Computer läuft, und fügen Sie den ak
     <value>Zeitüberschreitung bei der Verbindung. Bitte prüfen Sie, ob das Gateway auf dem Computer läuft und erreichbar ist, und versuchen Sie es erneut.</value>
     <comment>Hint for a LAN/remote timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_IrohRelayPolicyUnsupported" xml:space="preserve">
+    <value>Diese Kopplung erfordert eine strikte Relay-Richtlinie (--relay-policy). Aktualisieren Sie den Client und verwenden Sie die iroh-Komponente ab Version {0}.</value>
+  </data>
   <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
     <value>Die aktuelle Version der iroh-Komponente unterstützt keine benutzerdefinierten Relays (--relay-url).
 

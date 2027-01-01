@@ -1,9 +1,18 @@
-import { Children, type ReactElement, type ReactNode } from 'react'
+import { act, Children, createElement, type ReactElement, type ReactNode } from 'react'
+// @ts-expect-error - react-dom ships no types here; verified at runtime
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, CONTROL_STYLES } from '../src/client.js'
 
 class FakeElement extends EventTarget {
+  readonly nodeType = 1
+  readonly namespaceURI = 'http://www.w3.org/1999/xhtml'
+  readonly style = {}
   readonly children: FakeElement[] = []
+  checked = false
+  type = ''
+  name = ''
+  value = ''
   readonly dataset: Record<string, string> = {}
   readonly attributes = new Map<string, string>()
   parent: FakeElement | undefined
@@ -13,7 +22,11 @@ class FakeElement extends EventTarget {
   lang = ''
   textContent = ''
 
-  constructor(readonly tagName: string) { super() }
+  constructor(readonly tagName: string, readonly ownerDocument?: FakeDocument) { super() }
+  get nodeName(): string { return this.tagName.toUpperCase() }
+  get parentNode(): FakeElement | undefined { return this.parent }
+  appendChild(child: FakeElement): void { this.append(child) }
+  removeChild(child: FakeElement): void { child.remove() }
   focus(): void {}
 
   get classList() {
@@ -46,6 +59,10 @@ class FakeElement extends EventTarget {
   removeAttribute(name: string): void { this.attributes.delete(name) }
   contains(target: unknown): boolean { return target === this || this.children.some(child => child.contains(target)) }
 
+  descendants(): FakeElement[] {
+    return this.children.flatMap(child => [child, ...child.descendants()])
+  }
+
   querySelectorAll(selector: string): FakeElement[] {
     return this.children.flatMap(child => [
       ...(child.className.split(' ').includes(selector.slice(1)) ? [child] : []),
@@ -59,7 +76,13 @@ class FakeDocument extends EventTarget {
   readonly head = new FakeElement('head')
   readonly body = new FakeElement('body')
   readonly activeElement = null
-  createElement(tag: string): FakeElement { return new FakeElement(tag) }
+  createElement(tag: string): FakeElement { return new FakeElement(tag, this) }
+  createTextNode(text: string): FakeElement {
+    const node = new FakeElement('#text', this)
+    Object.defineProperty(node, 'nodeType', { value: 3 })
+    node.textContent = text
+    return node
+  }
   querySelectorAll(selector: string): FakeElement[] { return this.body.querySelectorAll(selector) }
   querySelector(selector: string): FakeElement | null { return this.querySelectorAll(selector)[0] ?? null }
 }
@@ -84,16 +107,45 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function installFooter(locale = 'en-US', hostname = 'localhost') {
+const hideFooterKey = 'dsh-mobile:desktop:hide-footer'
+
+function installFooter(locale = 'en-US', hostname = 'localhost', initiallyHidden = false) {
   vi.useFakeTimers()
   const document = new FakeDocument()
   document.documentElement.lang = locale
-  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, setInterval, clearInterval })
+  const saved = new Map<string, string>()
+  if (initiallyHidden) saved.set(hideFooterKey, '1')
+  const localStorage = {
+    getItem: vi.fn((key: string) => saved.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => { saved.set(key, value) }),
+    removeItem: vi.fn((key: string) => { saved.delete(key) }),
+  }
+  const window = Object.assign(new EventTarget(), {
+    document, localStorage,
+    HTMLIFrameElement: class {}, setTimeout, clearTimeout, setInterval, clearInterval,
+  })
   const disconnect = vi.fn()
   const disposeSlot = vi.fn()
-  const injectSlot = vi.fn((_name: string, install: () => () => void) => install())
+  let launcherAvailable = true
+  let onLauncherChange: (() => void) | undefined
+  let installSettings: (() => () => void) | undefined
+  let disposeSettings: (() => void) | undefined
+  const injectSlot = vi.fn((name: string, install: () => () => void) => {
+    if (name === 'sidebar.footer.action') return install()
+    expect(name).toBe('settings.section')
+    // Injection waits for the host to declare the slot and survives its withdrawal.
+    installSettings = install
+    return () => {
+      installSettings = undefined
+      disposeSettings?.()
+      disposeSettings = undefined
+    }
+  })
   let renderer: ((wide: boolean) => ReactElement<TriggerProps>) | undefined
+  let section: ((props: { close: () => void }) => ReactNode) | undefined
 
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('localStorage', localStorage)
   vi.stubGlobal('document', document)
   vi.stubGlobal('window', window)
   vi.stubGlobal('location', { hostname, search: '' })
@@ -114,10 +166,24 @@ function installFooter(locale = 'en-US', hostname = 'localhost') {
     get: () => ({ isLoopback: true }),
     slots: {
       inject: injectSlot,
+      entries: key => key === 'sidebar.settings' && launcherAvailable ? [{}] : [],
+      subscribe(key, listener) {
+        expect(key).toBe('sidebar.settings')
+        onLauncherChange = listener
+        return () => { onLauncherChange = undefined }
+      },
       register(options, component) {
-        expect(options).toMatchObject({ name: 'sidebar.footer.action', id: 'dsh-mobile', order: 40 })
+        expect(options.id).toBe('dsh-mobile')
+        if (options.name === 'settings.section') {
+          expect(options.label).toBeTypeOf('function')
+          expect((options.label as () => string)()).toBe('Mobile access')
+          section = component as typeof section
+          return () => { section = undefined }
+        }
+        expect(options).toMatchObject({ name: 'sidebar.footer.action', order: 40 })
+        expect(renderer).toBeUndefined()
         renderer = wide => component({ wide } as never) as ReactElement<TriggerProps>
-        return disposeSlot
+        return () => { renderer = undefined; disposeSlot() }
       },
     },
   })
@@ -127,6 +193,57 @@ function installFooter(locale = 'en-US', hostname = 'localhost') {
     disconnect,
     disposeSlot,
     injectSlot,
+    localStorage,
+    get registered() { return renderer !== undefined },
+    setLauncherAvailable(available: boolean) {
+      launcherAvailable = available
+      onLauncherChange?.()
+    },
+    declareSettings() {
+      expect(installSettings).toBeDefined()
+      disposeSettings ??= installSettings?.()
+      const Settings = section
+      if (Settings === undefined) throw new Error('Mobile Access settings were not registered')
+      const close = vi.fn()
+      const container = document.createElement('div')
+      const root = createRoot(container)
+      act(() => { root.render(createElement(Settings, { close })) })
+      let mounted = true
+      const unmount = () => {
+        if (!mounted) return
+        act(() => { root.unmount() })
+        mounted = false
+      }
+      cleanup.push(unmount)
+      return {
+        close,
+        unmount,
+        get checkbox() {
+          const input = container.descendants().find(node => node.tagName === 'input' && node.type === 'checkbox')
+          if (input === undefined) throw new Error('Missing footer checkbox')
+          return input
+        },
+        get openButton() {
+          const button = container.descendants().find(node => node.tagName === 'button' && node.getAttribute('aria-controls'))
+          if (button === undefined) throw new Error('Missing panel button')
+          return button
+        },
+        get error() { return container.descendants().find(node => node.getAttribute('role') === 'alert')?.textContent },
+        click(target: FakeElement) {
+          if (target.type === 'checkbox') target.checked = !target.checked
+          // React delegates clicks to the root. The fake DOM has no bubbling.
+          const event = new Event('click', { bubbles: true })
+          Object.defineProperty(event, 'target', { value: target })
+          act(() => { container.dispatchEvent(event) })
+        },
+        withdraw() {
+          unmount()
+          disposeSettings?.()
+          disposeSettings = undefined
+          expect(section).toBeUndefined()
+        },
+      }
+    },
     render(wide: boolean): ReactElement<TriggerProps> {
       if (renderer === undefined) throw new Error('Mobile Access footer was not registered')
       return renderer(wide)
@@ -217,7 +334,7 @@ describe('desktop Mobile Access footer', () => {
     ['it-IT', 'Accesso mobile', 'Moduli della pagina mobile', 'Predefiniti mobile del computer; i plugin non cambiano.', 'Gestisci'],
   ])('keeps a localized accessible name, desktop Settings card, and vector icon in both widths for %s', (locale, label, modulesTitle, modulesDesc, manageLabel) => {
     const footer = installFooter(locale)
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['sidebar.footer.action'])
+    expect(footer.injectSlot).toHaveBeenCalledWith('sidebar.footer.action', expect.any(Function))
     const settingsCard = footer.document.querySelector('.is-settings')?.querySelectorAll('.dsh-mobile-control__settings-card')[0] ?? null
     expect(settingsCard).not.toBeNull()
     expect(settingsCard?.querySelectorAll('.dsh-module-title')[0]?.textContent).toBe(modulesTitle)
@@ -244,6 +361,113 @@ describe('desktop Mobile Access footer', () => {
       expect(children).toHaveLength(2)
       expect(children[1]?.props.children).toBe(label)
     }
+  })
+
+  it('opens the same panel asynchronously after closing Settings, even with the footer hidden', () => {
+    const footer = installFooter()
+    const panel = footer.document.querySelector('.dsh-mobile-control__panel')
+    const controls = footer.render(true).props['aria-controls']
+    const settings = footer.declareSettings()
+    expect(panel?.id).toBe(controls)
+    expect(settings.openButton.getAttribute('aria-controls')).toBe(controls)
+    settings.close.mockImplementation(settings.unmount)
+    settings.click(settings.checkbox)
+    expect(footer.registered).toBe(false)
+    settings.click(settings.openButton)
+    expect(settings.close).toHaveBeenCalledOnce()
+    expect(panel?.hidden).toBe(true)
+    vi.advanceTimersToNextTimer()
+    expect(panel?.hidden).toBe(false)
+    expect(footer.document.querySelector('.dsh-mobile-control__panel')).toBe(panel)
+  })
+
+  it('releases and restores the footer registration when the display checkbox changes', () => {
+    const footer = installFooter()
+    const settings = footer.declareSettings()
+    expect(settings.checkbox.checked).toBe(true)
+    settings.click(settings.checkbox)
+    expect(settings.checkbox.checked).toBe(false)
+    expect(footer.localStorage.getItem(hideFooterKey)).toBe('1')
+    expect(footer.disposeSlot).toHaveBeenCalledOnce()
+    expect(footer.registered).toBe(false)
+    settings.click(settings.checkbox)
+    expect(settings.checkbox.checked).toBe(true)
+    expect(footer.localStorage.getItem(hideFooterKey)).toBeNull()
+    expect(footer.render(false).props['aria-label']).toBe('Mobile access')
+  })
+
+  it('keeps an entry point while Settings is absent and reapplies the saved choice when it returns', () => {
+    const footer = installFooter('en-US', 'localhost', true)
+    expect(footer.registered).toBe(true)
+    const settings = footer.declareSettings()
+    expect(settings.checkbox.checked).toBe(false)
+    expect(footer.registered).toBe(false)
+    settings.withdraw()
+    expect(footer.registered).toBe(true)
+    expect(footer.localStorage.getItem(hideFooterKey)).toBe('1')
+    expect(footer.declareSettings().checkbox.checked).toBe(false)
+    expect(footer.registered).toBe(false)
+  })
+
+  it('restores the footer if the settings launcher disappears while the section remains', () => {
+    const footer = installFooter('en-US', 'localhost', true)
+    footer.declareSettings()
+    expect(footer.registered).toBe(false)
+    footer.setLauncherAvailable(false)
+    expect(footer.registered).toBe(true)
+    footer.setLauncherAvailable(true)
+    expect(footer.registered).toBe(false)
+  })
+
+  it('keeps the Plugins page and Settings dialog in sync when both are mounted', () => {
+    const footer = installFooter()
+    const plugins = footer.declareSettings()
+    const settings = footer.declareSettings()
+    settings.click(settings.checkbox)
+    expect(plugins.checkbox.checked).toBe(false)
+    settings.unmount()
+    plugins.click(plugins.checkbox)
+    expect(footer.registered).toBe(true)
+    expect(footer.localStorage.getItem(hideFooterKey)).toBeNull()
+  })
+
+  it('cancels a pending open without restoring the hidden footer on unload', () => {
+    const footer = installFooter('en-US', 'localhost', true)
+    const settings = footer.declareSettings()
+    const panel = footer.document.querySelector('.dsh-mobile-control__panel')
+    settings.close.mockImplementation(settings.unmount)
+    settings.click(settings.openButton)
+    cleanup.pop()?.()
+    const registrations = footer.injectSlot.mock.calls.length
+    cleanup.pop()?.()
+    vi.advanceTimersByTime(16)
+    expect(footer.injectSlot).toHaveBeenCalledTimes(registrations)
+    expect(footer.registered).toBe(false)
+    expect(panel?.hidden).toBe(true)
+    expect(footer.document.querySelector('.dsh-mobile-control__panel')).toBeNull()
+  })
+
+  it('keeps the footer visible when the saved preference cannot be read', () => {
+    const footer = installFooter('en-US', 'localhost', true)
+    footer.localStorage.getItem.mockImplementationOnce(() => { throw new Error('Storage unavailable') })
+    const settings = footer.declareSettings()
+    expect(settings.checkbox.checked).toBe(true)
+    expect(footer.registered).toBe(true)
+  })
+
+  it.each([false, true])('preserves the checkbox and footer on storage failure (hidden=%s)', hidden => {
+    const footer = installFooter('en-US', 'localhost', hidden)
+    const settings = footer.declareSettings()
+    const save = hidden ? footer.localStorage.removeItem : footer.localStorage.setItem
+    save.mockImplementationOnce(() => { throw new Error('Storage unavailable') })
+    settings.click(settings.checkbox)
+    expect(settings.checkbox.checked).toBe(!hidden)
+    expect(footer.registered).toBe(!hidden)
+    expect(footer.localStorage.getItem(hideFooterKey)).toBe(hidden ? '1' : null)
+    expect(settings.error).toBeTruthy()
+    settings.click(settings.checkbox)
+    expect(footer.registered).toBe(hidden)
+    expect(settings.error).toBeFalsy()
   })
 
   it('keeps expanded state in sync when the open panel trigger is remounted as a rail', () => {
@@ -277,7 +501,7 @@ describe('desktop Mobile Access footer', () => {
 
   it('registers the desktop footer on a private LAN address', () => {
     const footer = installFooter('zh-CN', '192.168.50.23')
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['sidebar.footer.action'])
+    expect(footer.injectSlot).toHaveBeenCalledWith('sidebar.footer.action', expect.any(Function))
     expect(footer.render(true).props).toMatchObject({ 'aria-label': '移动访问', title: '移动访问' })
   })
 
