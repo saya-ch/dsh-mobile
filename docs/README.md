@@ -62,7 +62,7 @@
 
 - [贡献指南](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md)：本地检查、浏览器与 Android 验证、发布要求。
 - [安全说明](../SECURITY.md)：配对授权、TLS、组件清理与私密漏洞反馈。
-- [贡献记录](../CONTRIBUTORS.md)与[更新记录](../CHANGELOG.md)：分别查看社区参与和版本变化。
+- [贡献记录](../CONTRIBUTORS.md)与[更新记录](../CHANGELOG.zh-CN.md)：分别查看社区参与和版本变化。
 
 ## 赞助商接入 / Sponsor setup
 
