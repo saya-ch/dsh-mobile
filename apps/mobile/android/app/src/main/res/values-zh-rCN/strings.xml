@@ -117,6 +117,8 @@
     <string name="background_notifications_connecting_text">打开 DSH 重试或管理提醒</string>
     <string name="background_notifications_done_title">任务已完成</string>
     <string name="background_notifications_done_body">你的 DSH 任务已完成</string>
+    <string name="background_notifications_prompt_title">任务等待输入</string>
+    <string name="background_notifications_prompt_body">你的 DSH 任务需要回复</string>
     <string name="task_notifications_enabled">任务通知已开启。</string>
     <string name="task_notifications_denied">任务通知仍处于关闭状态，可从 DSH 的“常规”设置再次尝试。</string>
     <string name="paired_devices_title">已配对设备</string>
@@ -306,6 +308,12 @@
     <string name="widget_task_notice_done_title">任务完成</string>
     <string name="widget_task_notice_failed_title">任务失败</string>
     <string name="widget_task_notice_cancelled_title">任务已取消</string>
+    <string name="widget_task_notice_failed_body">你的 DSH 任务失败</string>
+    <string name="widget_task_notice_cancelled_body">你的 DSH 任务已取消</string>
+    <string name="task_reminder_privacy_title">通用任务提醒文本</string>
+    <string name="task_reminder_privacy_on">开启</string>
+    <string name="task_reminder_privacy_off">关闭</string>
+    <string name="task_reminder_privacy_description">任务提醒仅显示通用文本，不含会话标题或回复摘要。保留任务动态岛和桌面小组件正常显示。</string>
     <string name="task_island_title">任务动态岛</string>
     <string name="task_island_on">开启</string>
     <string name="task_island_off">关闭</string>

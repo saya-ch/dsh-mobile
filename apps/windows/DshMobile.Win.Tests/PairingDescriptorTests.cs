@@ -37,7 +37,7 @@ public class PairingDescriptorTests
         Assert.Throws<FormatException>(() => PairingDescriptor.Parse(new string('x', 3000)));
     }
 
-    private static string DescriptorJson(object? relay = null, string? extraKey = null)
+    private static string DescriptorJson(object? relay = null, string? extraKey = null, object? relayPolicy = null)
     {
         var (_, der, instanceId) = TestCertificates.CreateCa();
         var endpoint = new string('a', 32) + new string('b', 32);
@@ -57,6 +57,7 @@ public class PairingDescriptorTests
         };
         if (relay is not null) fields["relay"] = relay;
         if (extraKey is not null) fields[extraKey] = 1;
+        if (relayPolicy is not null) fields["relayPolicy"] = relayPolicy;
         return JsonSerializer.Serialize(fields);
     }
 
@@ -71,11 +72,67 @@ public class PairingDescriptorTests
         device.Validate();
     }
 
+    [Theory]
+    [InlineData("custom-only")]
+    [InlineData("relay-only")]
+    public void Parse_StrictRelayPolicyRequiresRelaysAndSurvivesPairing(string policy)
+    {
+        var parsed = PairingDescriptor.Parse(DescriptorJson(new[] { "https://relay.example.com/" }, relayPolicy: policy));
+        Assert.Equal(policy, parsed.RelayPolicy);
+        var device = SavedDevice.FromDescriptor(parsed);
+        Assert.Equal(policy, device.RelayPolicy);
+        device.Validate();
+        Assert.Throws<FormatException>(() => PairingDescriptor.Parse(DescriptorJson(relayPolicy: policy)));
+        Assert.Throws<FormatException>(() => PairingDescriptor.Parse(DescriptorJson(Array.Empty<string>(), relayPolicy: policy)));
+    }
+
+    [Theory]
+    [InlineData("relay.saya.work")]
+    [InlineData("RELAY.SAYA.WORK.")]
+    [InlineData("iroh.link")]
+    [InlineData("eu.relay.n0.iroh.link.")]
+    [InlineData("n0.computer")]
+    [InlineData("relay.n0.computer.")]
+    [InlineData("iroh.network")]
+    [InlineData("relay.iroh.network.")]
+    public void Parse_StrictPolicyRejectsOfficialRelaysButLegacyStillAccepts(string host)
+    {
+        var relays = new[] { $"https://{host}:8443/" };
+        foreach (var policy in new[] { "custom-only", "relay-only" })
+            Assert.Throws<FormatException>(() => PairingDescriptor.Parse(DescriptorJson(relays, relayPolicy: policy)));
+        Assert.Null(PairingDescriptor.Parse(DescriptorJson(relays)).RelayPolicy);
+    }
+
+    [Theory]
+    [InlineData("relay.saya.work.example.com")]
+    [InlineData("notiroh.link")]
+    [InlineData("iroh.link.example.com")]
+    [InlineData("n0.computer.example.com")]
+    [InlineData("iroh.network.example.com")]
+    public void Parse_StrictPolicyAcceptsCustomDomainLookalikes(string host)
+    {
+        foreach (var policy in new[] { "custom-only", "relay-only" })
+            Assert.Equal(policy, PairingDescriptor.Parse(DescriptorJson(new[] { $"https://{host}/" }, relayPolicy: policy)).RelayPolicy);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("default")]
+    [InlineData("RELAY-ONLY")]
+    [InlineData("custom-only ")]
+    [InlineData(1)]
+    public void Parse_RejectsUnknownRelayPolicy(object policy)
+    {
+        var json = DescriptorJson(new[] { "https://relay.example.com/" }, relayPolicy: policy);
+        Assert.Throws<FormatException>(() => PairingDescriptor.Parse(json));
+    }
+
     [Fact]
     public void Parse_KeepsOldTenFieldDescriptorValid()
     {
         var parsed = PairingDescriptor.Parse(DescriptorJson());
         Assert.Null(parsed.RelayUrls);
+        Assert.Null(parsed.RelayPolicy);
         var device = SavedDevice.FromDescriptor(parsed);
         Assert.Empty(device.RelayUrls);
         device.Validate();

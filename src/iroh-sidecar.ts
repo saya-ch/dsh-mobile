@@ -9,6 +9,13 @@
 
 import { isIP } from 'node:net'
 
+export interface IrohRelayProbe {
+  readonly url: string
+  readonly https: string
+  readonly qad: string
+  readonly selected: boolean
+}
+
 const MAX_LINE_BYTES = 16 * 1024
 const ENDPOINT_ID_PATTERN = /^[0-9a-f]{64}$/u
 
@@ -81,6 +88,7 @@ export type IrohSidecarEvent =
   | { readonly version: 1; readonly type: 'proxy-opened'; readonly peer: string }
   | { readonly version: 1; readonly type: 'devices'; readonly devices: readonly IrohSidecarDevice[] }
   | { readonly version: 1; readonly type: 'error'; readonly code: string; readonly message: string; readonly fatal?: boolean }
+  | { readonly version: 1; readonly type: 'relay-probes'; readonly probes: readonly IrohRelayProbe[] }
   | { readonly version: 1; readonly type: 'relay-recovered' }
   | { readonly version: 1; readonly type: 'stopped' }
 
@@ -112,6 +120,7 @@ export function decodeIrohEvent(line: string): IrohSidecarEvent {
     devices: ['devices'],
     error: ['code', 'message'],
     'relay-recovered': [],
+    'relay-probes': ['probes'],
     stopped: [],
   }[(event.type as string)] as readonly string[] | undefined
   if (fields === undefined) throw new Error('invalid sidecar event fields')
@@ -142,6 +151,16 @@ export function decodeIrohEvent(line: string): IrohSidecarEvent {
     case 'pairing-closed':
       if (!isPlainText(event.reason, 128)) throw new Error('invalid sidecar reason')
       break
+    case 'relay-probes': {
+      const probes = event.probes
+      if (!Array.isArray(probes) || probes.length > 8 || !probes.every(probe =>
+        hasExactFields(probe, ['url', 'https', 'qad', 'selected']) && isPlainText(probe.url, 512)
+        && typeof probe.https === 'string' && ['ok', 'dns', 'tls', 'timeout', 'error'].includes(probe.https)
+        && typeof probe.qad === 'string' && ['ok', 'timeout', 'error', 'disabled'].includes(probe.qad) && typeof probe.selected === 'boolean')) {
+        throw new Error('invalid sidecar relay probes')
+      }
+      return Object.freeze({ version: 1, type: 'relay-probes', probes: Object.freeze(probes.map(probe => Object.freeze({ ...probe }))) })
+    }
     case 'peer-path':
       if ((event.kind !== 'direct' && event.kind !== 'relay') || !isPlainText(event.remote, 512)) throw new Error('invalid sidecar path event')
       break

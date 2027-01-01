@@ -233,6 +233,7 @@ export const Config: z<PluginConfig> = z.object({
   cpolarRegion: z.string(),
   irohRelay: z.object({
     mode: z.union([z.const('default'), z.const('official'), z.const('custom')]),
+    policy: z.union([z.const('mixed'), z.const('custom-only'), z.const('relay-only')]).default(undefined as unknown as 'mixed'),
     urls: z.array(String).default(undefined as unknown as string[]),
   }) as z<IrohRelayConfig>,
   pairingTtlMs: z.natural(),

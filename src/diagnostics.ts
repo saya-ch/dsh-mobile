@@ -199,7 +199,8 @@ const REMOTE_ERROR_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   iroh_component_running: '移除 iroh 组件前请先关闭 iroh 远程访问。',
   iroh_relay_invalid: '请输入合法的 https 中继源站地址（无路径、凭据、查询参数或片段）。',
   iroh_relay_unreachable: '已配置的 iroh 中继不可达，请检查中继地址或改回默认（iroh / n0）后重新连接。',
-  iroh_relay_sidecar_required: 'DSH Mobile 与自定义中继需要更新的 iroh sidecar（0.1.0-alpha.3 及以上）。',
+  iroh_relay_sidecar_required: 'DSH Mobile 与自定义中继需要更新的 iroh sidecar，请将 DSH Mobile iroh 组件更新到最新版本。',
+  iroh_relay_repair_required: '此严格中继更改需要明确确认：现有连接将断开，App 必须重新配对。请先添加新中继并保留旧节点，让已连接设备同步，再确认移除旧节点。',
   iroh_tls_renewal_failed: 'iroh 回环 TLS 证书续期失败，请重新连接；仍失败时查看 dsh-mobile.log。',
   gateway_start_failed: '确认 DSH 正在运行后重新连接；仍失败时查看 dsh-mobile.log 里的错误码与端口，区分端口被占用与配置被拒绝。',
 })
@@ -435,6 +436,8 @@ export async function relayProbeThroughProxy(target: URL, proxy: URL, budgetMs =
       agent: false,
     })
     hopRequest.once('connect', (response: IncomingMessage, socket: Socket) => {
+      // CONNECT detaches the HTTP error handler before handing us the socket.
+      socket.once('error', (error: Error) => { finish({ error }) })
       if (settled) { socket.destroy(); return }
       rawSocket = socket
       if (response.statusCode !== 200) {

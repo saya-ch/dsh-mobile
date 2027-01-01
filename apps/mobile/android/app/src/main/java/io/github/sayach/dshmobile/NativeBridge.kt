@@ -1546,7 +1546,18 @@ internal class NativeBridge(
     }
 
     private fun postTaskNotification(requestId: String, title: String, body: String, tag: String, navigate: String) {
-        TaskNotificationPublisher.post(activity, title, body, tag, navigate, sourceDeviceKey)
+        val resources = LocalePreference.resources(activity)
+        val (shownTitle, shownBody) = BackgroundTaskNotification.bridgeNotificationText(
+            tag = tag,
+            title = title,
+            body = body,
+            genericDoneTitle = resources.getString(R.string.background_notifications_done_title),
+            genericDoneBody = resources.getString(R.string.background_notifications_done_body),
+            genericPromptTitle = resources.getString(R.string.background_notifications_prompt_title),
+            genericPromptBody = resources.getString(R.string.background_notifications_prompt_body),
+            genericOnly = BackgroundNotificationService.isGenericReminderText(activity),
+        )
+        TaskNotificationPublisher.post(activity, shownTitle, shownBody, tag, navigate, sourceDeviceKey)
         finishPending(requestId, successJson(requestId, JSONObject().put("ok", true)))
     }
 

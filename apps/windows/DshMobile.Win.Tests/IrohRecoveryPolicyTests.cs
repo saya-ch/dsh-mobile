@@ -19,10 +19,16 @@ public class IrohRecoveryPolicyTests
             [TimeSpan.FromMilliseconds(1500), TimeSpan.FromSeconds(3)],
             IrohRecoveryPolicy.ConnectRetryDelays);
         Assert.Equal(
-            [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
+            [
+                TimeSpan.FromSeconds(1),
+                TimeSpan.FromSeconds(3),
+                TimeSpan.FromSeconds(6),
+                TimeSpan.FromSeconds(12),
+                TimeSpan.FromSeconds(20),
+            ],
             IrohRecoveryPolicy.AutoReconnectDelays);
         Assert.Equal(TimeSpan.FromSeconds(2), IrohRecoveryPolicy.NetworkResumeDebounce);
-        Assert.Equal(TimeSpan.FromSeconds(15), IrohRecoveryPolicy.ResumeHealthProbeTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(10), IrohRecoveryPolicy.ResumeHealthProbeTimeout);
     }
 
     [Theory]
@@ -104,5 +110,13 @@ public class IrohRecoveryPolicyTests
             new TimeoutException("timed out"), device));
         Assert.False(IrohRecoveryPolicy.IsTerminalAuthFailure(
             new IOException("connection reset"), device));
+        Assert.True(IrohRecoveryPolicy.IsTerminalAuthFailure(
+            new IOException("HTTP 403 device_revoked"), IrohDevice()));
+        Assert.True(IrohRecoveryPolicy.IsTerminalAuthFailure(
+            new IOException("HTTP 403 forbidden"), IrohDevice()));
+        Assert.False(IrohRecoveryPolicy.IsTerminalAuthFailure(
+            new IOException("HTTP 502 bad gateway"), IrohDevice()));
+        Assert.False(IrohRecoveryPolicy.IsTerminalAuthFailure(
+            new IOException("HTTP 503 service unavailable"), IrohDevice()));
     }
 }

@@ -19,11 +19,31 @@ use super::{
     connect_with_options_tracked, AndroidTransportSession, EndpointCleanup, TransportOptions,
     TransportStatus,
 };
-use dsh_mobile_iroh_core::parse_relay_urls;
+use dsh_mobile_iroh_core::{parse_relay_urls, RelayPolicy};
 
 enum Resource {
-    Pending(oneshot::Sender<()>),
-    Connected(AndroidTransportSession, OwnedMutexGuard<()>),
+    Pending(oneshot::Sender<()>, EndpointCleanup),
+    Connected(
+        AndroidTransportSession,
+        OwnedMutexGuard<()>,
+        EndpointCleanup,
+    ),
+}
+
+impl Resource {
+    fn retire(&self) {
+        match self {
+            Resource::Pending(_, tracker) | Resource::Connected(_, _, tracker) => tracker.retire(),
+        }
+    }
+}
+
+fn cancel_resource(owner: &mut SessionOwner<Resource>, id: u64) -> Option<Resource> {
+    let resource = owner.cancel(id);
+    if let Some(resource) = &resource {
+        resource.retire();
+    }
+    resource
 }
 
 struct NativeState {
@@ -119,10 +139,12 @@ fn state() -> Result<&'static NativeState, &'static str> {
 
 fn dispose(state: &NativeState, resource: Resource) {
     match resource {
-        Resource::Pending(cancel) => {
+        Resource::Pending(cancel, tracker) => {
+            tracker.retire();
             let _ = cancel.send(());
         }
-        Resource::Connected(session, lifetime) => {
+        Resource::Connected(session, lifetime, tracker) => {
+            tracker.retire();
             state.runtime.spawn(async move {
                 session.close().await;
                 drop(lifetime);
@@ -143,6 +165,21 @@ fn throw(env: &mut JNIEnv<'_>, code: &'static str) -> jstring {
     std::ptr::null_mut()
 }
 
+fn parse_relay_options(lines: &[String]) -> Result<(RelayPolicy, Vec<String>), &'static str> {
+    let (policy, urls) = match lines.split_first() {
+        Some((first, rest)) if first.starts_with("policy:") => {
+            let policy = first[7..].parse().map_err(|_| "invalid_relay")?;
+            if policy == RelayPolicy::Mixed || rest.is_empty() {
+                return Err("invalid_relay");
+            }
+            (policy, rest)
+        }
+        _ => (RelayPolicy::Mixed, lines),
+    };
+    let urls = parse_relay_urls(urls).map_err(|_| "invalid_relay")?;
+    Ok((policy, urls))
+}
+
 fn connect_request(
     id: u64,
     peer: EndpointId,
@@ -151,6 +188,7 @@ fn connect_request(
     data_dir: PathBuf,
     local_port: u16,
     relay_urls: Vec<String>,
+    relay_policy: RelayPolicy,
 ) -> Result<String, &'static str> {
     #[cfg(target_os = "android")]
     if ANDROID_CONTEXT.get().is_none() {
@@ -161,10 +199,12 @@ fn connect_request(
     let (start, started) = oneshot::channel();
     let (cancel, cancelled) = oneshot::channel();
     let lifetime = state.lifetime.clone();
+    let tracker = EndpointCleanup::default();
     let task = state.runtime.spawn(supervise_connection(
         lifetime,
         started,
         cancelled,
+        tracker.clone(),
         move |connect_cleanup| {
             let relay_urls = relay_urls.clone();
             async move {
@@ -176,6 +216,7 @@ fn connect_request(
                     TransportOptions {
                         local_port,
                         relay_urls,
+                        relay_policy,
                         ..TransportOptions::default()
                     },
                     Some(connect_cleanup),
@@ -184,13 +225,16 @@ fn connect_request(
             }
         },
     ));
-    let pending = Resource::Pending(cancel);
-    let previous = match state
-        .owner
-        .lock()
-        .map_err(|_| "state_unavailable")?
-        .begin(id, pending)
-    {
+    let pending = Resource::Pending(cancel, tracker.clone());
+    let reserved = {
+        let mut owner = state.owner.lock().map_err(|_| "state_unavailable")?;
+        let reserved = owner.begin(id, pending);
+        if let Ok(Some(previous)) = &reserved {
+            previous.retire();
+        }
+        reserved
+    };
+    let previous = match reserved {
         Ok(previous) => previous,
         Err(resource) => {
             dispose(state, resource);
@@ -206,12 +250,11 @@ fn connect_request(
     let (session, lifetime) = match result {
         Ok(NativeResult::Connected(session, lifetime)) => (session, lifetime),
         failure => {
-            if let Some(resource) = state
-                .owner
-                .lock()
-                .map_err(|_| "state_unavailable")?
-                .cancel(id)
-            {
+            tracker.retire();
+            if let Some(resource) = cancel_resource(
+                &mut *state.owner.lock().map_err(|_| "state_unavailable")?,
+                id,
+            ) {
                 dispose(state, resource);
             }
             return Err(match failure {
@@ -225,15 +268,14 @@ fn connect_request(
         }
     };
     if session.is_closed() {
-        let pending = state
-            .owner
-            .lock()
-            .map_err(|_| "state_unavailable")?
-            .cancel(id);
+        let pending = cancel_resource(
+            &mut *state.owner.lock().map_err(|_| "state_unavailable")?,
+            id,
+        );
         if let Some(pending) = pending {
             dispose(state, pending);
         }
-        dispose(state, Resource::Connected(session, lifetime));
+        dispose(state, Resource::Connected(session, lifetime, tracker));
         return Err("connection_closed");
     }
     let url = session.connection_metadata();
@@ -241,7 +283,7 @@ fn connect_request(
         .owner
         .lock()
         .map_err(|_| "state_unavailable")?
-        .replace(id, Resource::Connected(session, lifetime));
+        .replace(id, Resource::Connected(session, lifetime, tracker));
     match published {
         Ok(_) => Ok(url),
         Err(resource) => {
@@ -311,6 +353,7 @@ async fn supervise_connection<F, Start>(
     lifetime: Arc<AsyncMutex<()>>,
     started: oneshot::Receiver<()>,
     mut cancelled: oneshot::Receiver<()>,
+    cleanup: EndpointCleanup,
     start: Start,
 ) -> NativeResult
 where
@@ -318,16 +361,20 @@ where
     Start: FnOnce(EndpointCleanup) -> F + Send + 'static,
 {
     if started.await.is_err() {
+        cleanup.retire();
         return NativeResult::Cancelled;
     }
     let lifetime = tokio::select! {
-        _ = &mut cancelled => return NativeResult::Cancelled,
+        _ = &mut cancelled => {
+            cleanup.retire();
+            return NativeResult::Cancelled;
+        },
         lifetime = lifetime.lock_owned() => lifetime,
     };
-    let cleanup = EndpointCleanup::default();
     let mut connection = tokio::spawn(start(cleanup.clone()));
     let result = tokio::select! {
         _ = &mut cancelled => {
+            cleanup.retire();
             connection.abort();
             if let Ok(Ok(session)) = connection.await { session.close().await; }
             cleanup.finish().await;
@@ -338,10 +385,16 @@ where
     cleanup.finish().await;
     match result {
         Ok(Ok(session)) => NativeResult::Connected(session, lifetime),
-        Ok(Err(error)) => NativeResult::Failed(error),
-        Err(_) => NativeResult::Failed(anyhow::anyhow!(
-            "the iroh connection task ended unexpectedly"
-        )),
+        Ok(Err(error)) => {
+            cleanup.retire();
+            NativeResult::Failed(error)
+        }
+        Err(_) => {
+            cleanup.retire();
+            NativeResult::Failed(anyhow::anyhow!(
+                "the iroh connection task ended unexpectedly"
+            ))
+        }
     }
 }
 
@@ -381,8 +434,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect();
-        let relay_urls =
-            parse_relay_urls(relay_urls.iter().map(String::as_str)).map_err(|_| "invalid_relay")?;
+        let (relay_policy, relay_urls) = parse_relay_options(&relay_urls)?;
         connect_request(
             id,
             peer,
@@ -391,6 +443,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             data_dir,
             local_port,
             relay_urls,
+            relay_policy,
         )
     }));
     match result {
@@ -399,7 +452,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             Err(_) => {
                 if let Ok(state) = state() {
                     if let Ok(mut owner) = state.owner.lock() {
-                        if let Some(resource) = owner.cancel(request_id as u64) {
+                        if let Some(resource) = cancel_resource(&mut owner, request_id as u64) {
                             dispose(state, resource);
                         }
                     }
@@ -425,11 +478,10 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeClose(
             .filter(|id| *id > 0)
             .ok_or("invalid_argument")?;
         let state = state()?;
-        let resource = state
-            .owner
-            .lock()
-            .map_err(|_| "state_unavailable")?
-            .cancel(id);
+        let resource = cancel_resource(
+            &mut *state.owner.lock().map_err(|_| "state_unavailable")?,
+            id,
+        );
         if let Some(resource) = resource {
             dispose(state, resource);
         }
@@ -446,7 +498,34 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeClose(
     }
 }
 
-/// Notify the active endpoint of an OS network change so sockets and relay paths rebind.
+// Resolve only the exact request while holding the ownership lock. The queued
+// notification retains that request's tracker, never a lookup of the latest owner.
+fn network_change_notification(
+    owner: &SessionOwner<Resource>,
+    id: u64,
+) -> Option<(EndpointCleanup, Vec<iroh::Endpoint>)> {
+    let tracker = match owner.get(id)? {
+        Resource::Pending(_, tracker) | Resource::Connected(_, _, tracker) => tracker,
+    };
+    Some((tracker.clone(), tracker.network_change_endpoints()))
+}
+
+fn notify_network_change(
+    runtime: &Runtime,
+    tracker: EndpointCleanup,
+    endpoints: Vec<iroh::Endpoint>,
+) {
+    // JNI worker threads enter Tokio here, before constructing the timer.
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tracker.network_change(endpoints),
+        )
+        .await;
+    });
+}
+
+/// Notify the request's pending, active and migrating endpoints so paths rebind.
 #[no_mangle]
 pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeNetworkChange(
     mut env: JNIEnv<'_>,
@@ -459,17 +538,21 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeNetworkC
             .filter(|id| *id > 0)
             .ok_or("invalid_argument")?;
         let state = state()?;
-        let endpoint = {
+        let (notification, poke) = {
             let owner = state.owner.lock().map_err(|_| "state_unavailable")?;
-            match owner.get(id) {
-                Some(Resource::Connected(session, _)) => Some(session.endpoint()),
+            let poke = match owner.get(id) {
+                Some(Resource::Connected(session, _, _)) => Some(session.network_poke()),
                 _ => None,
-            }
+            };
+            (network_change_notification(&owner, id), poke)
         };
-        if let Some(endpoint) = endpoint {
-            state.runtime.spawn(async move {
-                endpoint.network_change().await;
-            });
+        if let Some((tracker, endpoints)) = notification {
+            if !endpoints.is_empty() {
+                notify_network_change(&state.runtime, tracker, endpoints);
+            }
+        }
+        if let Some(poke) = poke {
+            poke.send_modify(|v| *v = v.wrapping_add(1));
         }
         Ok::<_, &'static str>(())
     }));
@@ -499,7 +582,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeStatus(
         let state = state()?;
         let owner = state.owner.lock().map_err(|_| "state_unavailable")?;
         Ok::<_, &'static str>(match owner.get(id) {
-            Some(Resource::Connected(session, _)) => match session.status() {
+            Some(Resource::Connected(session, _, _)) => match session.status() {
                 TransportStatus::Ready => "ready",
                 TransportStatus::Revoked => "revoked",
                 TransportStatus::Disconnected => "disconnected",
@@ -521,6 +604,455 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeStatus(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    async fn loopback_endpoint() -> iroh::Endpoint {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .alpns(vec![dsh_mobile_iroh_core::ALPN.to_vec()])
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn network_change_enters_runtime_on_plain_jni_thread() {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let endpoint = runtime.block_on(loopback_endpoint());
+        let tracker = EndpointCleanup::default();
+        tracker.register(&endpoint);
+        notify_network_change(&runtime, tracker.clone(), vec![endpoint.clone()]);
+        assert_eq!(tracker.1.lock().unwrap().notified, vec![endpoint.id()]);
+        runtime.block_on(endpoint.close());
+    }
+
+    #[test]
+    fn pending_owner_notifies_every_endpoint_and_never_a_replacement() {
+        Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let first = loopback_endpoint().await;
+                let migrating = loopback_endpoint().await;
+                let replacement = loopback_endpoint().await;
+                let tracker = EndpointCleanup::default();
+                tracker.register(&first);
+                tracker.register(&migrating);
+                let (cancel, _cancelled) = oneshot::channel();
+                let mut owner = SessionOwner::default();
+                assert!(owner
+                    .begin(1, Resource::Pending(cancel, tracker.clone()))
+                    .is_ok());
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 2);
+                notification.network_change(endpoints).await;
+                assert_eq!(
+                    tracker.1.lock().unwrap().notified,
+                    vec![migrating.id(), first.id()]
+                );
+                // Capture a queued event, then replace the owner before it executes.
+                let (queued, endpoints) = network_change_notification(&owner, 1).unwrap();
+                let new_tracker = EndpointCleanup::default();
+                new_tracker.register(&replacement);
+                let (cancel, _cancelled) = oneshot::channel();
+                let previous = match owner.begin(2, Resource::Pending(cancel, new_tracker.clone()))
+                {
+                    Ok(previous) => previous,
+                    Err(_) => panic!("replacement must own request two"),
+                };
+                if let Some(Resource::Pending(_, old_tracker)) = previous {
+                    old_tracker.retire();
+                }
+                queued.network_change(endpoints).await;
+                assert!(network_change_notification(&owner, 1).is_none());
+                assert_eq!(tracker.1.lock().unwrap().notified.len(), 2);
+                assert!(new_tracker.1.lock().unwrap().notified.is_empty());
+                // A late bind from the old worker cannot resurrect its registry.
+                tracker.register(&replacement);
+                assert!(tracker.network_change_endpoints().is_empty());
+                let (notification, endpoints) = network_change_notification(&owner, 2).unwrap();
+                notification.network_change(endpoints).await;
+                assert_eq!(
+                    new_tracker.1.lock().unwrap().notified,
+                    vec![replacement.id()]
+                );
+                if let Some(Resource::Pending(_, tracker)) = cancel_resource(&mut owner, 2) {
+                    assert!(tracker.network_change_endpoints().is_empty());
+                }
+                assert!(network_change_notification(&owner, 2).is_none());
+                first.close().await;
+                migrating.close().await;
+                replacement.close().await;
+            });
+    }
+
+    #[test]
+    fn pending_network_change_during_bind_replays_once_without_spurious_later_replays() {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let tracker = EndpointCleanup::default();
+                let (cancel, _cancelled) = oneshot::channel();
+                let mut owner = SessionOwner::default();
+                assert!(owner
+                    .begin(1, Resource::Pending(cancel, tracker.clone()))
+                    .is_ok());
+
+                // Simulate bind() starting before a network change arrives.
+                let since_first = tracker.change_generation();
+                let (_, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert!(endpoints.is_empty());
+
+                let first = loopback_endpoint().await;
+                tracker.register_since(&first, since_first);
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if tracker.1.lock().unwrap().notified == vec![first.id()] {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+
+                // A later migration bind that starts after the earlier network change
+                // must not get a spurious replay of that stale event.
+                let since_second = tracker.change_generation();
+                let second = loopback_endpoint().await;
+                tracker.register_since(&second, since_second);
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(tracker.1.lock().unwrap().notified, vec![first.id()]);
+
+                // A late bind after retirement must neither register nor replay.
+                let since_late = tracker.change_generation();
+                let _ = network_change_notification(&owner, 1).unwrap();
+                let _ = cancel_resource(&mut owner, 1);
+                let late = loopback_endpoint().await;
+                tracker.register_since(&late, since_late);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(tracker.1.lock().unwrap().notified, vec![first.id()]);
+                assert!(tracker.network_change_endpoints().is_empty());
+
+                first.close().await;
+                second.close().await;
+                late.close().await;
+            });
+    }
+
+    #[test]
+    fn pending_to_connected_and_migrated_endpoints_all_receive_network_change_and_prune_closed() {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let host = loopback_endpoint().await;
+                let address = host.addr();
+                let secret = iroh::SecretKey::generate();
+                let identity = secret.public();
+                let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                    .secret_key(secret.clone())
+                    .alpns(vec![dsh_mobile_iroh_core::ALPN.to_vec()])
+                    .bind_addr("127.0.0.1:0")
+                    .unwrap()
+                    .bind()
+                    .await
+                    .unwrap();
+                let (hello_seen, hello_rx) = oneshot::channel();
+                let (send_ok, ok_rx) = oneshot::channel();
+                let serving = tokio::spawn(async move {
+                    let connection = host.accept().await.unwrap().await.unwrap();
+                    let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+                    dsh_mobile_iroh_core::read_line_bounded(
+                        &mut recv,
+                        dsh_mobile_iroh_core::MAX_LINE,
+                    )
+                    .await
+                    .unwrap();
+                    hello_seen.send(()).unwrap();
+                    ok_rx.await.unwrap();
+                    dsh_mobile_iroh_core::write_line(
+                        &mut send,
+                        &dsh_mobile_iroh_core::encode_wire(&dsh_mobile_iroh_core::Wire::HelloOk)
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                    tokio::time::timeout(Duration::from_secs(5), connection.closed())
+                        .await
+                        .unwrap();
+                    host.close().await;
+                });
+
+                let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let local_port = reservation.local_addr().unwrap().port();
+                drop(reservation);
+
+                let tracker = EndpointCleanup::default();
+                let lifetime = Arc::new(AsyncMutex::new(()));
+                let (start, started) = oneshot::channel();
+                let (cancel, cancelled) = oneshot::channel();
+                let mut owner = SessionOwner::default();
+                assert!(owner
+                    .begin(1, Resource::Pending(cancel, tracker.clone()))
+                    .is_ok());
+                let supervisor = tokio::spawn(supervise_connection(
+                    lifetime.clone(),
+                    started,
+                    cancelled,
+                    tracker.clone(),
+                    move |tracker| async move {
+                        super::super::connect_endpoint_tracked(
+                            client,
+                            address,
+                            None,
+                            "phone",
+                            TransportOptions {
+                                local_port,
+                                connect_timeout: Duration::from_secs(5),
+                                ..TransportOptions::default()
+                            },
+                            Some(tracker),
+                        )
+                        .await
+                    },
+                ));
+                start.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), hello_rx)
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Network change during Pending handshake notifies the primary endpoint.
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 1);
+                assert_eq!(endpoints[0].id(), identity);
+                notification.network_change(endpoints).await;
+                assert_eq!(tracker.1.lock().unwrap().notified, vec![identity]);
+
+                // Transition Pending -> Connected preserving the exact same tracker and identity.
+                send_ok.send(()).unwrap();
+                let (session, lease) =
+                    match tokio::time::timeout(Duration::from_secs(5), supervisor)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                    {
+                        NativeResult::Connected(session, lease) => (session, lease),
+                        _ => panic!("expected connected session"),
+                    };
+                assert!(owner
+                    .replace(1, Resource::Connected(session, lease, tracker.clone()))
+                    .is_ok());
+
+                // Register a migrating endpoint sharing the same device identity.
+                let migrating = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                    .secret_key(secret)
+                    .alpns(vec![dsh_mobile_iroh_core::ALPN.to_vec()])
+                    .bind_addr("127.0.0.1:0")
+                    .unwrap()
+                    .bind()
+                    .await
+                    .unwrap();
+                let since_migrate = tracker.change_generation();
+                tracker.register_since(&migrating, since_migrate);
+
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 2);
+                assert!(endpoints.iter().all(|ep| ep.id() == identity));
+                notification.network_change(endpoints).await;
+                assert_eq!(
+                    tracker.1.lock().unwrap().notified,
+                    vec![identity, identity, identity]
+                );
+
+                // Closing the migrated/draining endpoint prunes it without dropping the live one.
+                migrating.close().await;
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 1);
+                assert_eq!(endpoints[0].id(), identity);
+                notification.network_change(endpoints).await;
+                assert_eq!(tracker.1.lock().unwrap().notified.len(), 4);
+
+                // Closing request 1 retires its tracker and closes the session cleanly.
+                if let Some(Resource::Connected(session, lease, _)) = cancel_resource(&mut owner, 1)
+                {
+                    session.close().await;
+                    drop(lease);
+                } else {
+                    panic!("expected connected owner");
+                }
+                tokio::time::timeout(Duration::from_secs(5), serving)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(lifetime.try_lock().is_ok());
+                assert!(network_change_notification(&owner, 1).is_none());
+            });
+    }
+
+    #[test]
+    fn pending_network_change_preserves_strict_relay_policy_and_identity() {
+        Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let secret = iroh::SecretKey::generate();
+                let identity = secret.public();
+                let urls = vec!["https://relay.example.invalid/".to_string()];
+                let endpoint = dsh_mobile_iroh_core::relay_builder(&urls, RelayPolicy::CustomOnly)
+                    .unwrap()
+                    .clear_relay_transports()
+                    .clear_ip_transports()
+                    .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+                    .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+                    .unwrap()
+                    .secret_key(secret)
+                    .alpns(vec![dsh_mobile_iroh_core::policy_alpn(
+                        RelayPolicy::CustomOnly,
+                    )
+                    .to_vec()])
+                    .bind()
+                    .await
+                    .unwrap();
+
+                let tracker = EndpointCleanup::default();
+                tracker.register(&endpoint);
+                let (cancel, _cancelled) = oneshot::channel();
+                let mut owner = SessionOwner::default();
+                assert!(owner
+                    .begin(1, Resource::Pending(cancel, tracker.clone()))
+                    .is_ok());
+
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 1);
+                assert_eq!(endpoints[0].id(), identity);
+                notification.network_change(endpoints).await;
+                assert_eq!(tracker.1.lock().unwrap().notified, vec![identity]);
+
+                // Network change must neither alter identity nor relax strict policy invariants.
+                assert_eq!(endpoint.id(), identity);
+                assert!(endpoint.address_lookup().unwrap().is_empty());
+                let peer = iroh::SecretKey::generate().public();
+                for (remote, alpn) in [
+                    (
+                        iroh::EndpointAddr::new(peer),
+                        dsh_mobile_iroh_core::policy_alpn(RelayPolicy::CustomOnly),
+                    ),
+                    (
+                        iroh::EndpointAddr::new(peer)
+                            .with_relay_url("https://outside.example/".parse().unwrap()),
+                        dsh_mobile_iroh_core::policy_alpn(RelayPolicy::CustomOnly),
+                    ),
+                    (
+                        iroh::EndpointAddr::new(peer)
+                            .with_ip_addr("127.0.0.1:1234".parse().unwrap()),
+                        dsh_mobile_iroh_core::ALPN_V1,
+                    ),
+                ] {
+                    assert!(matches!(
+                        endpoint
+                            .connect_with_opts(remote, alpn, iroh::endpoint::ConnectOptions::new(),)
+                            .await,
+                        Err(iroh::endpoint::ConnectWithOptsError::LocallyRejected { .. })
+                    ));
+                }
+
+                let _ = cancel_resource(&mut owner, 1);
+                endpoint.close().await;
+            });
+    }
+
+    #[test]
+    fn pending_supervisor_network_change_keeps_identity_and_cancellation_cleanup() {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let host = loopback_endpoint().await;
+                let address = host.addr();
+                let client = loopback_endpoint().await;
+                let identity = client.id();
+                let (ready, readiness) = oneshot::channel();
+                let serving = tokio::spawn(async move {
+                    let connection = host.accept().await.unwrap().await.unwrap();
+                    let (_send, mut recv) = connection.accept_bi().await.unwrap();
+                    dsh_mobile_iroh_core::read_line_bounded(
+                        &mut recv,
+                        dsh_mobile_iroh_core::MAX_LINE,
+                    )
+                    .await
+                    .unwrap();
+                    ready.send(()).unwrap();
+                    tokio::time::timeout(Duration::from_secs(5), connection.closed())
+                        .await
+                        .unwrap();
+                    host.close().await;
+                });
+                let tracker = EndpointCleanup::default();
+                let lifetime = Arc::new(AsyncMutex::new(()));
+                let (start, started) = oneshot::channel();
+                let (cancel, cancelled) = oneshot::channel();
+                let mut owner = SessionOwner::default();
+                assert!(owner
+                    .begin(1, Resource::Pending(cancel, tracker.clone()))
+                    .is_ok());
+                let supervisor = tokio::spawn(supervise_connection(
+                    lifetime.clone(),
+                    started,
+                    cancelled,
+                    tracker.clone(),
+                    move |tracker| async move {
+                        super::super::connect_endpoint_tracked(
+                            client,
+                            address,
+                            None,
+                            "phone",
+                            TransportOptions::default(),
+                            Some(tracker),
+                        )
+                        .await
+                    },
+                ));
+                start.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), readiness)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (notification, endpoints) = network_change_notification(&owner, 1).unwrap();
+                assert_eq!(endpoints.len(), 1);
+                assert_eq!(endpoints[0].id(), identity);
+                notification.network_change(endpoints).await;
+                assert_eq!(tracker.1.lock().unwrap().notified, vec![identity]);
+                if let Some(Resource::Pending(cancel, tracker)) = owner.cancel(1) {
+                    tracker.retire();
+                    cancel.send(()).unwrap();
+                }
+                assert!(matches!(
+                    tokio::time::timeout(Duration::from_secs(5), supervisor)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    NativeResult::Cancelled
+                ));
+                tokio::time::timeout(Duration::from_secs(5), serving)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(lifetime.try_lock().is_ok());
+                assert!(network_change_notification(&owner, 1).is_none());
+            });
+    }
 
     #[test]
     fn cancelled_setup_keeps_its_lease_until_drop_cleanup_has_exited() {
@@ -556,6 +1088,7 @@ mod tests {
                     lifetime.clone(),
                     started,
                     cancelled,
+                    EndpointCleanup::default(),
                     move |tracker| async move {
                         let _cleanup = DeferredCleanup {
                             tracker,
@@ -697,5 +1230,32 @@ mod tests {
             classify_connect_failure(&anyhow::anyhow!("something else happened"), true),
             "connection_failed"
         );
+    }
+}
+
+#[cfg(test)]
+mod relay_policy_tests {
+    use super::*;
+    #[test]
+    fn strict_jni_marker_is_first_unique_and_cannot_be_silently_ignored() {
+        let url = "https://relay.example.com/".to_string();
+        assert_eq!(
+            parse_relay_options(&[url.clone()]).unwrap().0,
+            RelayPolicy::Mixed
+        );
+        assert_eq!(
+            parse_relay_options(&["policy:relay-only".into(), url.clone()])
+                .unwrap()
+                .0,
+            RelayPolicy::RelayOnly
+        );
+        for lines in [
+            vec!["policy:mixed".into(), url.clone()],
+            vec!["policy:relay-only".into()],
+            vec![url.clone(), "policy:relay-only".into()],
+            vec!["policy:unknown".into(), url],
+        ] {
+            assert!(parse_relay_options(&lines).is_err());
+        }
     }
 }

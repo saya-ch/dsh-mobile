@@ -144,6 +144,25 @@ public class ProbeResponseTests
         Assert.Empty(paired.IrohRelayUrls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AuthIdentityMismatchIsTypedTerminalRejection(bool pair)
+    {
+        var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        var payload = $"{{\"instanceId\":\"other\",\"deviceId\":\"d1\",\"sessionToken\":\"st\",\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}" +
+            (pair ? $",\"deviceToken\":\"dt\",\"deviceExpiresAt\":{future}" : "") + "}";
+        var error = Assert.Throws<GatewayAuth.ProbeRejectedException>(() =>
+            GatewayAuth.ParseSession(payload, InstanceId, pair));
+        foreach (var channel in new[] { "iroh", "lan", "remote" })
+        {
+            var device = new SavedDevice { Channel = channel, Hostname = "gateway.example" };
+            Assert.True(IrohRecoveryPolicy.IsTerminalAuthFailure(error, device));
+            Assert.Equal(ConnectionFailureKind.CredentialExpired,
+                ConnectionDiagnosis.Diagnose(error, "", new ConnectionTarget(channel, device.Hostname)).Kind);
+        }
+    }
+
     [Fact]
     public void ParseSessionWithoutIrohRelayReturnsNull()
     {

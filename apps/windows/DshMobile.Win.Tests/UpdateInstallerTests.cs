@@ -229,6 +229,22 @@ public sealed class UpdateInstallerTests : IDisposable
         Assert.Equal(Payload.Length, reports[^1].Received);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedDownloadNeverTruncatesOrDeletesAnExistingPartial(bool missingAsset)
+    {
+        var directory = TempDir();
+        var partial = Path.Combine(directory, "setup.exe.part");
+        File.WriteAllText(partial, "existing");
+        var installer = Installer(new StubHandler((_, _) => Task.FromResult(missingAsset
+            ? new HttpResponseMessage(HttpStatusCode.NotFound) : Binary(Payload))));
+        var outcome = await installer.DownloadAsync(
+            new Uri("https://example.test/setup.exe"), directory, "setup.exe", null, CancellationToken.None);
+        Assert.False(outcome.Ok);
+        Assert.Equal("existing", File.ReadAllText(partial));
+    }
+
     [Fact]
     public async Task InterruptedDownloadFailsAndLeavesNoPartialFile()
     {
@@ -330,6 +346,44 @@ public sealed class UpdateInstallerTests : IDisposable
     }
 
     [Fact]
+    public async Task ChecksumReadFailureDeletesTheDownloadAndNeverLaunches()
+    {
+        var launcher = new RecordingLauncher();
+        var installer = Installer(new StubHandler((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.EndsWith(".sha256")
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BrokenChecksumStream()) }
+                : Binary(Payload))), launcher: launcher.Launch);
+
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.False(outcome.Ok);
+        Assert.False(outcome.Failure!.Cancelled);
+        Assert.Equal("checksum connection reset", outcome.Failure.Detail);
+        Assert.Empty(launcher.Calls);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "v0.1.2")));
+    }
+
+    [Fact]
+    public async Task CancellationAfterVerificationPreventsLaunchAndDeletesTheDownload()
+    {
+        using var cts = new CancellationTokenSource();
+        var launcher = new RecordingLauncher();
+        var installer = Installer(HappyHandler(), launcher: launcher.Launch);
+        var progress = new RecordingProgress(report =>
+        {
+            if (report.Stage == UpdateStage.Launch) cts.Cancel();
+        });
+
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", progress, cts.Token);
+
+        Assert.True(cts.IsCancellationRequested);
+        Assert.False(outcome.Ok);
+        Assert.True(outcome.Failure!.Cancelled);
+        Assert.Empty(launcher.Calls);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "v0.1.2")));
+    }
+
+    [Fact]
     public async Task MissingChecksumAssetBlocksTheInstall()
     {
         var launcher = new RecordingLauncher();
@@ -373,6 +427,7 @@ public sealed class UpdateInstallerTests : IDisposable
         var files = Directory.GetFiles(Path.Combine(_root, "v0.1.2"));
         Assert.Single(files);
         Assert.Contains(files[0], outcome.Failure.Message);
+        Assert.Equal(Payload, await File.ReadAllBytesAsync(files[0]));
     }
 
     [Fact]
@@ -390,6 +445,7 @@ public sealed class UpdateInstallerTests : IDisposable
         Assert.False(outcome.Ok);
         Assert.Contains("校验失败", outcome.Failure!.Message);
         Assert.Empty(launcher.Calls);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "v0.1.2")));
     }
 
     [Fact]
@@ -436,7 +492,8 @@ public sealed class UpdateInstallerTests : IDisposable
             {
                 if (request.RequestUri!.AbsolutePath.EndsWith(".sha256"))
                 {
-                    var content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(oversized)));
+                    var content = new StreamContent(new NonSeekableStream(Encoding.UTF8.GetBytes(oversized)));
+                    Assert.Null(content.Headers.ContentLength);
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
                 }
                 return Task.FromResult(Binary(Payload));
@@ -448,6 +505,7 @@ public sealed class UpdateInstallerTests : IDisposable
         Assert.False(outcome.Ok);
         Assert.Contains("大小异常", outcome.Failure!.Message);
         Assert.Empty(launcher.Calls);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "v0.1.2")));
     }
 
     [Fact]
@@ -465,14 +523,93 @@ public sealed class UpdateInstallerTests : IDisposable
         var keepDir = Path.Combine(TempDir(), "v0.1.10");
         Directory.CreateDirectory(oldDir);
         Directory.CreateDirectory(keepDir);
-        File.WriteAllText(Path.Combine(oldDir, "old.exe"), "old");
-        File.WriteAllText(Path.Combine(keepDir, "keep.exe"), "keep");
+        var oldSetup = Path.Combine(oldDir, "dsh-mobile-windows-v0.1.8-win-x64-setup.exe");
+        File.WriteAllText(oldSetup, "old");
+        File.WriteAllText(oldSetup + ".part", "partial");
+        var keepSetup = Path.Combine(keepDir, "dsh-mobile-windows-v0.1.10-win-x64-setup.exe");
+        File.WriteAllText(keepSetup, "keep");
 
         UpdateInstaller.CleanupStaleDownloads(_root, keepDirectoryName: "v0.1.10");
 
         Assert.False(Directory.Exists(oldDir));
         Assert.True(Directory.Exists(keepDir));
-        Assert.True(File.Exists(Path.Combine(keepDir, "keep.exe")));
+        Assert.True(File.Exists(keepSetup));
+    }
+
+    [Fact]
+    public void CleanupPreservesExistingLockFileContents()
+    {
+        var path = Path.Combine(TempDir(), ".update.lock");
+        File.WriteAllText(path, "existing");
+        UpdateInstaller.CleanupStaleDownloads(_root);
+        Assert.Equal("existing", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task CleanupUsesTheSameInstallerNameEvenForAnAlternateDownloadUrl()
+    {
+        var launcher = new RecordingLauncher();
+        var installer = Installer(HappyHandler(), launcher: launcher.Launch);
+        var release = Release(setupUrl: "https://example.test/setup.exe");
+        var outcome = await installer.InstallAsync(release, @"C:\apps\DshMobile", null, CancellationToken.None);
+        Assert.True(outcome.Ok);
+        var file = Assert.Single(launcher.Calls).Path;
+        Assert.True(File.Exists(file));
+        UpdateInstaller.CleanupStaleDownloads(_root);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task CancellationAtTheDispatcherLaunchBoundaryDiscardsTheVerifiedPackage()
+    {
+        using var cts = new CancellationTokenSource();
+        var installer = Installer(HappyHandler(), launcher: (_, _) =>
+        {
+            cts.Cancel();
+            cts.Token.ThrowIfCancellationRequested();
+        });
+        var outcome = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, cts.Token);
+        Assert.True(outcome.Failure!.Cancelled);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "v0.1.2")));
+    }
+
+    [Fact]
+    public void CleanupPreservesUnrelatedFilesEvenInsideVersionFolders()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(_root, "v0.1.8"));
+        var unrelated = Path.Combine(directory.FullName, "notes.txt");
+        File.WriteAllText(unrelated, "keep");
+        var otherDirectory = Directory.CreateDirectory(Path.Combine(_root, "other"));
+
+        UpdateInstaller.CleanupStaleDownloads(_root);
+
+        Assert.Equal("keep", File.ReadAllText(unrelated));
+        Assert.True(otherDirectory.Exists);
+    }
+
+    [Fact]
+    public async Task StartupCleanupAndAnotherInstallCannotRemoveAnActiveDownload()
+    {
+        var launcher = new RecordingLauncher();
+        var other = Installer(HappyHandler(), launcher: launcher.Launch);
+        var installer = Installer(new StubHandler(async (request, ct) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith(".sha256")) return Binary(Payload);
+
+            // The first download is on disk, but verification has yet to start.
+            UpdateInstaller.CleanupStaleDownloads(_root);
+            var second = await other.InstallAsync(Release(), @"C:\apps\DshMobile", null, ct);
+            Assert.False(second.Ok);
+            return Text(PayloadDigest);
+        }), launcher: launcher.Launch);
+
+        var first = await installer.InstallAsync(Release(), @"C:\apps\DshMobile", null, CancellationToken.None);
+
+        Assert.True(first.Ok);
+        Assert.Single(launcher.Calls);
+        Assert.True(File.Exists(launcher.Calls[0].Path));
+        UpdateInstaller.CleanupStaleDownloads(_root);
+        Assert.False(File.Exists(launcher.Calls[0].Path));
     }
 
     // ---- helpers ----
@@ -515,6 +652,17 @@ public sealed class UpdateInstallerTests : IDisposable
             HttpRequestMessage request, CancellationToken cancellationToken) => respond(request, cancellationToken);
     }
 
+    private sealed class NonSeekableStream(byte[] body) : MemoryStream(body)
+    {
+        public override bool CanSeek => false;
+    }
+
+    private sealed class BrokenChecksumStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException("checksum connection reset"));
+    }
+
     /// <summary>A stream that never produces a byte, to prove the stall deadline fires.</summary>
     private sealed class StallingStream : Stream
     {
@@ -536,7 +684,7 @@ public sealed class UpdateInstallerTests : IDisposable
         }
     }
 
-    private sealed class RecordingProgress : IProgress<UpdateProgress>
+    private sealed class RecordingProgress(Action<UpdateProgress>? onReport = null) : IProgress<UpdateProgress>
     {
         private readonly object _lock = new();
         private readonly List<UpdateProgress> _reports = [];
@@ -549,6 +697,7 @@ public sealed class UpdateInstallerTests : IDisposable
         public void Report(UpdateProgress value)
         {
             lock (_lock) _reports.Add(value);
+            onReport?.Invoke(value);
         }
     }
 

@@ -118,6 +118,8 @@
     <string name="background_notifications_connecting_text">Ouvrir DSH pour réessayer ou gérer les rappels</string>
     <string name="background_notifications_done_title">Tâche terminée</string>
     <string name="background_notifications_done_body">Votre tâche DSH est terminée</string>
+    <string name="background_notifications_prompt_title">Tâche en attente de saisie</string>
+    <string name="background_notifications_prompt_body">Votre tâche DSH attend une réponse</string>
     <string name="task_notifications_enabled">Notifications de tâches activées.</string>
     <string name="task_notifications_denied">Les notifications de tâches restent désactivées. Vous pouvez réessayer depuis les paramètres Général de DSH.</string>
     <string name="paired_devices_title">Ordinateurs appairés</string>
@@ -306,6 +308,12 @@
     <string name="widget_task_notice_done_title">Tâche terminée</string>
     <string name="widget_task_notice_failed_title">Échec de la tâche</string>
     <string name="widget_task_notice_cancelled_title">Tâche annulée</string>
+    <string name="widget_task_notice_failed_body">Votre tâche DSH a échoué</string>
+    <string name="widget_task_notice_cancelled_body">Votre tâche DSH a été annulée</string>
+    <string name="task_reminder_privacy_title">Rappels de tâches génériques</string>
+    <string name="task_reminder_privacy_on">Activés</string>
+    <string name="task_reminder_privacy_off">Désactivés</string>
+    <string name="task_reminder_privacy_description">Afficher uniquement un texte générique dans les rappels de tâches, sans titre de session ni extrait de réponse. L\'îlot des tâches et les widgets restent actifs.</string>
     <string name="task_island_title">Îlot des tâches</string>
     <string name="task_island_on">Activé</string>
     <string name="task_island_off">Désactivé</string>

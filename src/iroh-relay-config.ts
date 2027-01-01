@@ -21,19 +21,30 @@ export const IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
 export const IROH_NETWORK_CHANGE_MIN_SIDECAR_VERSION = '0.1.0-alpha.4'
 /** First sidecar release that accepts `--relay-fallback-n0` for official relay fallback. */
 export const IROH_RELAY_FALLBACK_N0_MIN_SIDECAR_VERSION = '0.1.0-alpha.4'
+export type IrohRelayPolicy = 'mixed' | 'custom-only' | 'relay-only'
+export const IROH_RELAY_POLICY_MIN_SIDECAR_VERSION = '0.1.0-alpha.5'
+
+export function irohSidecarSupportsPolicy(version: string): boolean {
+  return irohSidecarSupportsRelay(version) && compareIrohVersions(version, IROH_RELAY_POLICY_MIN_SIDECAR_VERSION) >= 0
+}
+
 export type IrohRelayMode = 'default' | 'official' | 'custom'
 
 export interface IrohRelayConfig {
+  readonly policy?: IrohRelayPolicy
   readonly mode?: IrohRelayMode
   readonly urls?: readonly string[]
 }
 
 export interface IrohRelaySettings {
+  readonly policy?: IrohRelayPolicy
   readonly mode: IrohRelayMode
   readonly urls: readonly string[]
 }
 
 export interface IrohRelayConfiguration {
+  readonly policy?: IrohRelayPolicy
+  readonly policySupported: boolean
   readonly mode: IrohRelayMode
   readonly urls: readonly string[]
   readonly officialUrl: string
@@ -41,6 +52,7 @@ export interface IrohRelayConfiguration {
   readonly sidecarVersion: string
   readonly minSidecarVersion: string
   readonly relaySupported: boolean
+  readonly invalid?: boolean
 }
 
 function invalid(message = 'iroh_relay_invalid'): never {
@@ -143,9 +155,11 @@ export function parseIrohRelaySettings(raw: unknown): IrohRelaySettings {
   if (typeof raw !== 'object' || Array.isArray(raw)) invalid()
   const record = raw as Record<string, unknown>
   const keys = Object.keys(record)
-  if (keys.some(key => key !== 'mode' && key !== 'urls')) invalid()
+  if (keys.some(key => key !== 'mode' && key !== 'urls' && key !== 'policy')) invalid()
   const mode = record.mode ?? 'default'
   if (mode !== 'default' && mode !== 'official' && mode !== 'custom') invalid()
+  const policy = record.policy
+  if (policy !== undefined && (mode !== 'custom' || (policy !== 'mixed' && policy !== 'custom-only' && policy !== 'relay-only'))) invalid()
   if (mode === 'default') {
     if (record.urls !== undefined && (!Array.isArray(record.urls) || record.urls.length > 0)) invalid()
     return Object.freeze({ mode, urls: Object.freeze([]) })
@@ -165,25 +179,48 @@ export function parseIrohRelaySettings(raw: unknown): IrohRelaySettings {
   }
   const totalBytes = urls.reduce((sum, url) => sum + Buffer.byteLength(url, 'utf8'), 0)
   if (urls.length > MAX_IROH_RELAY_URLS || totalBytes > MAX_IROH_RELAY_TOTAL_BYTES) invalid()
-  return Object.freeze({ mode, urls: Object.freeze(urls) })
+  if (policy === 'custom-only' || policy === 'relay-only') {
+    for (const url of urls) {
+      const host = new URL(url).hostname.replace(/\.+$/u, '')
+      if (host === 'relay.saya.work' || host === 'iroh.link' || host.endsWith('.iroh.link') || host === 'n0.computer' || host.endsWith('.n0.computer') || host === 'iroh.network' || host.endsWith('.iroh.network')) invalid()
+    }
+  }
+  return Object.freeze({ mode, urls: Object.freeze(urls), ...(policy === undefined ? {} : { policy }) })
 }
 
-export function irohRelayConfiguration(settings: IrohRelaySettings, sidecarVersion: string): IrohRelayConfiguration {
+export function sameIrohRelaySettings(left: IrohRelaySettings, right: IrohRelaySettings): boolean {
+  return left.mode === right.mode && (left.policy ?? 'mixed') === (right.policy ?? 'mixed')
+    && left.urls.length === right.urls.length && left.urls.every(url => right.urls.includes(url))
+}
+
+/** A strict transition cannot strand saved devices without explicit operator consent. */
+export function irohRelayChangeRequiresRePair(current: IrohRelaySettings, next: IrohRelaySettings): boolean {
+  const oldPolicy = current.policy ?? 'mixed'
+  const newPolicy = next.policy ?? 'mixed'
+  return (oldPolicy !== 'mixed' || newPolicy !== 'mixed')
+    && (oldPolicy !== newPolicy || current.urls.some(url => !next.urls.includes(url)))
+}
+
+export function irohRelayConfiguration(settings: IrohRelaySettings, sidecarVersion: string, invalidState = false): IrohRelayConfiguration {
   const parsed = parseIrohRelaySettings(settings)
   return Object.freeze({
     mode: parsed.mode,
+    ...(parsed.policy === undefined ? {} : { policy: parsed.policy }),
+    policySupported: irohSidecarSupportsPolicy(sidecarVersion),
     urls: parsed.urls,
     officialUrl: OFFICIAL_IROH_RELAY_URL,
     maxUrls: MAX_IROH_RELAY_URLS,
     sidecarVersion,
     minSidecarVersion: IROH_RELAY_MIN_SIDECAR_VERSION,
     relaySupported: irohSidecarSupportsRelay(sidecarVersion),
+    ...(invalidState ? { invalid: true } : {}),
   })
 }
 
 /** Persistent relay choice; defaults come from plugin config when the file is absent. */
 export class JsonIrohRelayStore {
   private current: IrohRelaySettings
+  private invalidState = false
 
   constructor(
     private readonly file: string,
@@ -194,6 +231,17 @@ export class JsonIrohRelayStore {
   }
 
   get(): IrohRelaySettings {
+    if (this.invalidState) invalid()
+    return this.current
+  }
+
+  /** Whether the persisted relay file failed validation; transport must fail closed until repaired. */
+  isInvalid(): boolean {
+    return this.invalidState
+  }
+
+  /** Fallback settings for status display and the repair panel only; never use to launch a sidecar. */
+  readForUi(): IrohRelaySettings {
     return this.current
   }
 
@@ -203,14 +251,17 @@ export class JsonIrohRelayStore {
       const parsed = parseJsonText(raw.toString('utf8')) as unknown
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)
         || (parsed as Record<string, unknown>).version !== 1
-        || Object.keys(parsed as Record<string, unknown>).some(key => key !== 'version' && key !== 'mode' && key !== 'urls')) {
+        || Object.keys(parsed as Record<string, unknown>).some(key => key !== 'version' && key !== 'mode' && key !== 'urls' && key !== 'policy')) {
         throw new Error('invalid relay state')
       }
       const record = parsed as Record<string, unknown>
-      this.current = parseIrohRelaySettings({ mode: record.mode, urls: record.urls })
+      this.current = parseIrohRelaySettings({ mode: record.mode, urls: record.urls, policy: record.policy })
+      this.invalidState = false
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.warn('iroh relay state could not be loaded; using configured default: %s', String(error))
+        this.invalidState = true
+        this.warn('iroh relay state could not be loaded: %s', String(error))
+        invalid()
       }
     }
     return this.current
@@ -227,6 +278,7 @@ export class JsonIrohRelayStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     await writePrivateStateDurably(this.file, `${JSON.stringify({ version: 1, ...parsed })}\n`, restrictPrivateFile)
+    this.invalidState = false
     this.current = parsed
     return parsed
   }

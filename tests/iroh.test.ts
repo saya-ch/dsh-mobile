@@ -773,6 +773,49 @@ describe('iroh controller', () => {
     expect(defaultSupported.args).not.toContain('--relay-fallback-n0')
   })
 
+  it('passes --relay-probes only with configured relays on sidecar 0.1.0-alpha.5 or newer', async () => {
+    const launch = async (version: string, relaySettings: IrohRelaySettings) => {
+      let launchedArgs: readonly string[] = []
+      const controller = new IrohController({
+        store: fakeStore(false), component: fakeComponent('/sidecar/host', version), dataDirectory: await fixtureDir(),
+        createGateway: async () => fakeGateway() as never,
+        relaySettings: () => relaySettings,
+        launchSidecar: ((_file: string, args: readonly string[]) => {
+          launchedArgs = args
+          const child = new FakeChild()
+          queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`)))
+          return child
+        }) as never,
+        resolveIdentity: async () => ENDPOINT,
+        readyTimeoutMs: 5_000,
+      })
+      await controller.initialize()
+      const status = await controller.setEnabled(true)
+      await controller.close()
+      return { status, args: launchedArgs }
+    }
+
+    const alpha5Official = await launch('0.1.0-alpha.5', { mode: 'official', urls: ['https://relay.saya.work/'] })
+    expect(alpha5Official.status.state).toBe('ready')
+    expect(alpha5Official.args).toContain('--relay-probes')
+
+    const alpha5Custom = await launch('0.1.0-alpha.5', { mode: 'custom', urls: ['https://relay.example.com/'] })
+    expect(alpha5Custom.status.state).toBe('ready')
+    expect(alpha5Custom.args).toContain('--relay-probes')
+
+    const alpha5Default = await launch('0.1.0-alpha.5', { mode: 'default', urls: [] })
+    expect(alpha5Default.status.state).toBe('ready')
+    expect(alpha5Default.args).not.toContain('--relay-probes')
+
+    const alpha4Official = await launch('0.1.0-alpha.4', { mode: 'official', urls: ['https://relay.saya.work/'] })
+    expect(alpha4Official.status.state).toBe('ready')
+    expect(alpha4Official.args).not.toContain('--relay-probes')
+
+    const alpha3Official = await launch('0.1.0-alpha.3', { mode: 'official', urls: ['https://relay.saya.work/'] })
+    expect(alpha3Official.status.state).toBe('ready')
+    expect(alpha3Official.args).not.toContain('--relay-probes')
+  })
+
   it('refuses a relay selection when the pinned sidecar cannot carry it', async () => {
     const gateway = fakeGateway()
     let launched = false
@@ -1696,6 +1739,193 @@ describe('iroh controller', () => {
     } finally {
       await oldController.close()
       await newController.close()
+    }
+  })
+
+  it('preserves autoRecovering across wake restart on 0.1.0-alpha.3 and retries after transient start timeout', async () => {
+    const children: FakeChild[] = []
+    let launchCount = 0
+    let fakeNow = 1_000
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.3'), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const index = launchCount++
+        const child = new FakeChild()
+        children.push(child)
+        // First launch and third launch succeed; second launch (immediately after wake) times out.
+        if (index !== 1) {
+          queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        }
+        return child
+      }) as never,
+      readyTimeoutMs: 30,
+      restartBackoffMs: [15, 15],
+      wakeCheckIntervalMs: 20,
+      wakeJumpThresholdMs: 25,
+      now: () => fakeNow,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      fakeNow += 100
+      await expect.poll(() => launchCount, { timeout: 2_000 }).toBe(3)
+      await expect.poll(() => controller.status().state, { timeout: 2_000 }).toBe('ready')
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('rescues transient iroh_exited error state on notifyNetworkChange', async () => {
+    const children: FakeChild[] = []
+    let launchCount = 0
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.4'), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const index = launchCount++
+        const child = new FakeChild()
+        children.push(child)
+        if (index === 0) {
+          queueMicrotask(() => child.emit('close', 1, null))
+        } else {
+          queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        }
+        return child
+      }) as never,
+      restartBackoffMs: [60_000],
+    })
+    try {
+      await controller.initialize()
+      const failed = await controller.setEnabled(true)
+      expect(failed).toMatchObject({ state: 'error', errorCode: 'iroh_exited' })
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(2)
+      expect(controller.status().state).toBe('ready')
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('does not rescue iroh_relay_invalid error state on notifyNetworkChange', async () => {
+    let launchCount = 0
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.4'), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      relaySettings: () => ({ mode: 'custom', urls: ['http://not-https.example.com/'] }),
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        launchCount++
+        return new FakeChild()
+      }) as never,
+    })
+    try {
+      await controller.initialize()
+      const failed = await controller.setEnabled(true)
+      expect(failed).toMatchObject({ state: 'error', errorCode: 'iroh_relay_invalid' })
+      await controller.notifyNetworkChange()
+      expect(controller.status()).toMatchObject({ state: 'error', errorCode: 'iroh_relay_invalid' })
+      expect(launchCount).toBe(0)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('rearms wake checks when a legacy restart is suppressed during cooldown', async () => {
+    let fakeNow = 1_000
+    const now = vi.fn(() => fakeNow)
+    const createGateway = vi.fn(async () => fakeGateway() as never)
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.3'), dataDirectory: await fixtureDir(),
+      createGateway,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      wakeCheckIntervalMs: 20,
+      wakeJumpThresholdMs: 25,
+      now,
+    })
+    try {
+      await controller.initialize()
+      await controller.setEnabled(true)
+      await controller.notifyNetworkChange()
+      now.mockClear()
+      fakeNow += 100
+      await expect.poll(() => now.mock.calls.length, { interval: 5 }).toBeGreaterThanOrEqual(3)
+      expect(createGateway).toHaveBeenCalledTimes(2)
+      fakeNow += 31_000
+      await expect.poll(() => createGateway.mock.calls.length).toBe(3)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('throttles rapid notifyNetworkChange calls during transient error so backoff is not bypassed', async () => {
+    const children: FakeChild[] = []
+    let launchCount = 0
+    let fakeNow = 10_000
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.4'), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const index = launchCount++
+        const child = new FakeChild()
+        children.push(child)
+        if (index === 0) {
+          queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        } else {
+          queueMicrotask(() => child.emit('close', 1, null))
+        }
+        return child
+      }) as never,
+      restartBackoffMs: [200],
+      healthyResetMs: 60_000,
+      now: () => fakeNow,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      children[0]!.emit('close', 1, null)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+
+      // The first rescue starts immediately and exits again.
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(2)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+
+      // Rapid network changes leave the scheduled retry in place.
+      for (let i = 0; i < 5; i++) {
+        fakeNow += 2_000
+        await controller.notifyNetworkChange()
+      }
+      expect(launchCount).toBe(2)
+
+      // Rescues #2 and #3 are allowed after cooldown expires.
+      fakeNow += 31_000
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(3)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+
+      fakeNow += 31_000
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(4)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+
+      // The fourth network change leaves the pending retry in place.
+      fakeNow += 31_000
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(4)
+      await expect.poll(() => launchCount, { timeout: 2_000 }).toBe(5)
+      await controller.notifyNetworkChange()
+      expect(launchCount).toBe(5)
+    } finally {
+      await controller.close()
     }
   })
 })

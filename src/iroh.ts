@@ -17,10 +17,10 @@ import { restrictPrivateDirectory } from './private-file.js'
 import type { MobileAccessControlState, MobileAccessControlStore } from './control.js'
 import type { MobileAccessGateway } from './gateway.js'
 import type { IrohComponentManager } from './iroh-component.js'
-import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarDevice, type IrohSidecarEvent } from './iroh-sidecar.js'
+import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarDevice, type IrohSidecarEvent, type IrohRelayProbe } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
-import { irohSidecarReportsRelayRecovery, irohSidecarSupportsNetworkChange, irohSidecarSupportsRelay, irohSidecarSupportsRelayFallbackN0, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
+import { irohSidecarReportsRelayRecovery, irohSidecarSupportsPolicy, irohSidecarSupportsNetworkChange, irohSidecarSupportsRelay, irohSidecarSupportsRelayFallbackN0, parseIrohRelaySettings, type IrohRelaySettings } from './iroh-relay-config.js'
 import { settleRemoteResources, terminateRemoteProcess, type RemoteProviderController, type RemoteProviderStatus } from './remote.js'
 
 const READY_TIMEOUT_MS = 45_000
@@ -32,8 +32,10 @@ const DEVICES_TIMEOUT_MS = 15_000
 const TLS_CHECK_INTERVAL_MS = 12 * 60 * 60_000
 const DEFAULT_RESTART_BACKOFF_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000, 60_000])
 const DEFAULT_HEALTHY_RESET_MS = 60_000
-const DEFAULT_WAKE_CHECK_INTERVAL_MS = 15_000
-const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 25_000
+const DEFAULT_WAKE_CHECK_INTERVAL_MS = 10_000
+const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 15_000
+const DEFAULT_NETWORK_RESCUE_COOLDOWN_MS = 30_000
+const MAX_CONSECUTIVE_NETWORK_RESCUES = 3
 const MAX_LINE_BYTES = 16 * 1024
 /** Gateway pairing windows default to five minutes; the descriptor caps at ten. */
 const MAX_PAIRING_WINDOW_MS = 300_000
@@ -59,7 +61,9 @@ export interface IrohPathStatus {
 export interface IrohStatus extends RemoteProviderStatus {
   readonly state: IrohState
   /** Relay mode/URLs the current sidecar was launched with. */
-  readonly relay?: { readonly mode: IrohRelayMode; readonly urls: readonly string[] }
+  readonly relay?: IrohRelaySettings
+  readonly paths?: readonly (IrohPathStatus & { readonly peer: string })[]
+  readonly relayProbes?: readonly IrohRelayProbe[]
   /** Last path reported by the sidecar for a connected peer. */
   readonly path?: IrohPathStatus
   /** Why the configured relays were reported unreachable; the channel still works. */
@@ -322,6 +326,8 @@ export class IrohController implements RemoteProviderController {
   private restartAttempts = 0
   private restartTimer: ReturnType<typeof setTimeout> | undefined
   private healthyTimer: ReturnType<typeof setTimeout> | undefined
+  private lastNetworkRescueAt: number | undefined
+  private networkRescues = 0
 
   constructor(private readonly options: IrohControllerOptions) {
     if (typeof options.dataDirectory !== 'string' || options.dataDirectory === '') throw new Error('iroh data directory invalid')
@@ -359,6 +365,8 @@ export class IrohController implements RemoteProviderController {
       this.enabled = enabled
       this.restartAttempts = 0
       this.autoRecovering = false
+      this.networkRescues = 0
+      this.lastNetworkRescueAt = undefined
       if (!enabled) await this.stop()
       if (enabled) await this.start()
       else this.publish({ enabled: false, state: 'off' })
@@ -376,6 +384,8 @@ export class IrohController implements RemoteProviderController {
       }
       this.restartAttempts = 0
       this.autoRecovering = false
+      this.networkRescues = 0
+      this.lastNetworkRescueAt = undefined
       await this.stop()
       await this.start()
     })
@@ -396,6 +406,8 @@ export class IrohController implements RemoteProviderController {
       this.enabled = false
       this.restartAttempts = 0
       this.autoRecovering = false
+      this.networkRescues = 0
+      this.lastNetworkRescueAt = undefined
       await this.stop()
       this.publish({ enabled: false, state: 'off' })
     })
@@ -470,6 +482,7 @@ export class IrohController implements RemoteProviderController {
         instanceId: ca.fingerprint,
         expiresAt,
         ...(this.activeRelay.urls.length === 0 ? {} : { relay: [...this.activeRelay.urls] }),
+        ...(this.activeRelay.policy && this.activeRelay.policy !== 'mixed' ? { relayPolicy: this.activeRelay.policy } : {}),
       }
       const encoded = encodePairingDescriptor(descriptor)
       return { descriptor: JSON.parse(encoded) as IrohPairingDescriptor, encoded, code: pairing.code, expiresAt }
@@ -535,7 +548,13 @@ export class IrohController implements RemoteProviderController {
   private publish(status: IrohStatus): void {
     const base: Record<string, unknown> = { ...status }
     delete base.path
-    if (status.state !== 'off') base.relay = Object.freeze({ mode: this.activeRelay.mode, urls: this.activeRelay.urls })
+    delete base.paths
+    if (status.state !== 'off' && status.errorCode !== 'iroh_relay_invalid') base.relay = this.activeRelay
+    else delete base.relay
+    if (status.state === 'off' || status.state === 'error') delete base.relayProbes
+    if (this.pathByPeer.size > 0) {
+      base.paths = Object.freeze(Array.from(this.pathByPeer, ([peer, path]) => Object.freeze({ peer, ...path })))
+    }
     const latestPath = this.latestPath()
     if (latestPath !== undefined) base.path = latestPath
     this.latest = publicStatus(base as unknown as IrohStatus)
@@ -638,22 +657,37 @@ export class IrohController implements RemoteProviderController {
   private async recoverFromNetworkOrWake(expectedGeneration?: number, rearmWake = false): Promise<void> {
     await this.enqueue(async () => {
       if (expectedGeneration !== undefined && expectedGeneration !== this.generation) return
-      if (this.disposed || !this.enabled || this.latest.state !== 'ready' || this.child === undefined) return
-      if (irohSidecarSupportsNetworkChange(this.sidecarVersion())) {
+      if (this.disposed || !this.enabled) return
+      const ready = this.latest.state === 'ready' && this.child !== undefined
+      if (ready && irohSidecarSupportsNetworkChange(this.sidecarVersion())) {
         try {
-          this.child.stdin.write(encodeIrohCommand({ version: 1, type: 'network-change' }))
+          this.child!.stdin.write(encodeIrohCommand({ version: 1, type: 'network-change' }))
         } catch {
           /* Stream error handler owns child exit. */
         }
-        if (rearmWake && this.generation === (expectedGeneration ?? this.generation) && this.latest.state === 'ready') {
-          this.scheduleWakeCheck(this.generation)
-        }
-      } else {
-        this.restartAttempts = 0
-        this.autoRecovering = false
-        await this.stop()
-        await this.start()
+        if (rearmWake) this.scheduleWakeCheck(this.generation)
+        return
       }
+      if (!ready) {
+        const code = this.latest.errorCode
+        if (this.latest.state !== 'error' || (code !== 'iroh_exited' && code !== 'iroh_start_timeout'
+          && code !== 'iroh_relay_unreachable')) return
+      }
+      const now = (this.options.now ?? Date.now)()
+      const withinCooldown = this.lastNetworkRescueAt !== undefined
+        && now - this.lastNetworkRescueAt < DEFAULT_NETWORK_RESCUE_COOLDOWN_MS
+      if (withinCooldown || this.networkRescues >= MAX_CONSECUTIVE_NETWORK_RESCUES) {
+        if (rearmWake && ready) this.scheduleWakeCheck(this.generation)
+        return
+      }
+      this.lastNetworkRescueAt = now
+      this.networkRescues += 1
+      if (ready) await this.stop()
+      else this.clearRestartTimers()
+      if (this.disposed || !this.enabled) return
+      this.restartAttempts = 0
+      this.autoRecovering = true
+      await this.start()
     })
   }
 
@@ -779,6 +813,13 @@ export class IrohController implements RemoteProviderController {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'iroh_companion_missing' })
       return
     }
+    let relaySettings: IrohRelaySettings
+    try {
+      relaySettings = parseIrohRelaySettings(this.options.relaySettings?.() ?? undefined)
+    } catch {
+      await this.failGeneration(generation, 'iroh_relay_invalid')
+      return
+    }
     try {
       await mkdir(this.options.dataDirectory, { recursive: true, mode: 0o700 })
       // The sidecar verifies the data directory and every ancestor before it
@@ -810,18 +851,13 @@ export class IrohController implements RemoteProviderController {
       return
     }
     if (generation !== this.generation || !this.enabled) return
-    let relaySettings: IrohRelaySettings
-    try {
-      relaySettings = parseIrohRelaySettings(this.options.relaySettings?.() ?? undefined)
-    } catch {
-      await this.failGeneration(generation, 'iroh_relay_invalid')
-      return
-    }
     this.activeRelay = relaySettings
     this.pathByPeer.clear()
     // A relay choice needs a sidecar that understands --relay-url; the pinned
     // release cannot be asked for a relay it does not know.
-    if (relaySettings.urls.length > 0 && !irohSidecarSupportsRelay(this.sidecarVersion())) {
+    const strict = relaySettings.policy !== undefined && relaySettings.policy !== 'mixed'
+    if ((strict && !irohSidecarSupportsPolicy(this.sidecarVersion()))
+      || (relaySettings.urls.length > 0 && !irohSidecarSupportsRelay(this.sidecarVersion()))) {
       await this.failGeneration(generation, 'iroh_relay_sidecar_required')
       return
     }
@@ -830,6 +866,8 @@ export class IrohController implements RemoteProviderController {
     // sidecar that can report it is asked for it.
     const relayRecovery = relaySettings.urls.length > 0
       && irohSidecarReportsRelayRecovery(this.sidecarVersion())
+    const relayProbes = relaySettings.urls.length > 0
+      && irohSidecarSupportsPolicy(this.sidecarVersion())
     const relayFallbackN0 = relaySettings.mode === 'official'
       && irohSidecarSupportsRelayFallbackN0(this.sidecarVersion())
     const origin = irohOrigin(endpointId)
@@ -868,7 +906,9 @@ export class IrohController implements RemoteProviderController {
         '--lang', 'en', 'host', '--data-dir', this.options.dataDirectory,
         '--proxy-target', `127.0.0.1:${gateway.address().port}`,
         ...relaySettings.urls.flatMap(url => ['--relay-url', url]),
+        ...(strict ? ['--relay-policy', relaySettings.policy!] : []),
         ...(relayRecovery ? ['--relay-recovery'] : []),
+        ...(relayProbes ? ['--relay-probes'] : []),
         ...(relayFallbackN0 ? ['--relay-fallback-n0'] : []),
       ])
     } catch {
@@ -930,6 +970,8 @@ export class IrohController implements RemoteProviderController {
         if (generation === this.generation && !this.disposed && this.enabled) {
           this.restartAttempts = 0
           this.autoRecovering = false
+          this.networkRescues = 0
+          this.lastNetworkRescueAt = undefined
         }
       }, this.options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS)
       healthyTimer.unref?.()
@@ -992,7 +1034,7 @@ export class IrohController implements RemoteProviderController {
           index = pending.indexOf(0x0a)
           continue
         }
-        const nonFatalDegradation = (event.type === 'error' && event.fatal === false) || event.type === 'relay-recovered'
+        const nonFatalDegradation = (event.type === 'error' && event.fatal === false) || event.type === 'relay-recovered' || event.type === 'relay-probes'
         const readyWaiter = this.readyWaiter?.generation === generation ? this.readyWaiter : undefined
         if (readyWaiter !== undefined && !nonFatalDegradation) {
           if (event.type === 'ready') {
@@ -1034,7 +1076,12 @@ export class IrohController implements RemoteProviderController {
             continue
           }
         }
-        if (event.type === 'peer-path') {
+        if (event.type === 'relay-probes') {
+          if (event.probes.every(probe => this.activeRelay.urls.includes(probe.url))) {
+            this.publish({ ...this.latest, relayProbes: event.probes })
+          }
+        } else if (event.type === 'peer-path') {
+          this.pathByPeer.delete(event.peer)
           this.pathByPeer.set(event.peer, Object.freeze({ kind: event.kind, remote: event.remote }))
           if (this.latest.state === 'ready') this.publish({ ...this.latest })
         } else if (event.type === 'peer-disconnected') {

@@ -93,10 +93,13 @@ interface ClientContext {
   effect(effect: () => void | (() => void), label?: string): void
   get(name: 'connection'): MobileConnectionHandle | undefined
   get(name: string): unknown
+  readonly fiber?: { readonly isLive?: boolean }
   /** Public Cordis child lifecycle; optional so minimal harness contexts without the navigation feature stay valid. */
   inject?(services: readonly MobilePushNavigationService[], callback: (context: ClientNavigationContext) => (() => void) | undefined): { dispose(): unknown }
   inject?(services: readonly ['sidebarRight', 'remote', 'remote.workspaceFiles', 'typert', 'connection'], callback: (context: ViewerServices) => (() => void)): { dispose(): unknown }
   slots: {
+    entries?(key: string): readonly unknown[]
+    subscribe?(key: string, listener: () => void): () => void
     inject(key: string, callback: () => (() => void)): () => void
     register<Props>(options: {
       name: string
@@ -1353,6 +1356,7 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   iroh_relay_invalid: 'irohRelayInvalid',
   iroh_relay_unreachable: 'irohRelayUnreachable',
   iroh_relay_sidecar_required: 'irohRelaySidecarRequired',
+  iroh_relay_repair_required: 'irohRelayRepairRequired',
   iroh_cleanup_failed: 'irohCleanupFailed',
   iroh_identity_cleanup_failed: 'irohIdentityCleanupFailed',
   iroh_identity_output_too_large: 'irohIdentityOutputTooLarge',
@@ -1419,7 +1423,7 @@ const DIAGNOSTIC_CONTROLLER_ACTION_CODES: ReadonlySet<string> = new Set([
   'iroh_component_cleanup_failed', 'iroh_path_invalid', 'iroh_not_ready', 'iroh_pairing_failed',
   'iroh_devices_failed', 'iroh_device_id_invalid',
   'iroh_component_running', 'iroh_relay_invalid', 'iroh_relay_unreachable',
-  'iroh_relay_sidecar_required', 'iroh_tls_renewal_failed',
+  'iroh_relay_sidecar_required', 'iroh_relay_repair_required', 'iroh_tls_renewal_failed',
 ])
 
 /** Resolve the next-step text for a remote-controller diagnostic. */
@@ -1506,7 +1510,7 @@ export function localizedRemoteFailure(error: unknown, fallbackKey: MessageKey, 
   return key === undefined ? t(fallbackKey, { error: message }) : t(key)
 }
 
-function installControl(): { remove: () => void; toggle: () => void; isOpen: () => boolean } {
+function installControl(): MobileControlHandle {
 
   /** The table above, translated, for the status repaint. */
   const translatedRemoteErrors = (): Record<string, string> =>
@@ -2277,7 +2281,39 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohInstall = element('button', 'dsh-mobile-control__primary'); irohInstall.type = 'button'; irohInstall.textContent = t('installOfficial')
   const irohInstallProgress = element('progress', 'dsh-mobile-control__progress'); irohInstallProgress.hidden = true; irohInstallProgress.setAttribute('aria-hidden', 'true')
   const irohRelay = element('div', 'dsh-mobile-control__iroh-relay')
-  const irohRelayTitle = element('p', 'dsh-mobile-control__component-status'); irohRelayTitle.textContent = t('irohRelayTitle')
+  const irohRelayTitle = element('p', 'dsh-mobile-control__component-status dsh-mobile-control__iroh-relay-title')
+  irohRelayTitle.textContent = t('irohRelayTitle')
+  const irohRelayInfo = element('button', 'dsh-mobile-control__iroh-relay-info')
+  irohRelayInfo.type = 'button'
+  const irohRelayIcon = element('span')
+  irohRelayIcon.textContent = 'i'
+  irohRelayInfo.append(irohRelayIcon)
+  irohRelayInfo.setAttribute('aria-label', t('irohRelayInfo'))
+  irohRelayInfo.setAttribute('aria-expanded', 'false')
+  const irohRelayHelp = element('p', 'dsh-mobile-control__component-note dsh-mobile-control__iroh-relay-help')
+  irohRelayHelp.id = `${CONTROL_PANEL_ID}-iroh-relay-help`
+  irohRelayInfo.setAttribute('aria-controls', irohRelayHelp.id)
+  irohRelayHelp.textContent = t('irohRelayHelp')
+  irohRelayHelp.hidden = true
+  irohRelayHelp.setAttribute('role', 'tooltip')
+  irohRelayInfo.setAttribute('aria-describedby', irohRelayHelp.id)
+  const irohRelayTooltip = element('span', 'dsh-mobile-control__iroh-relay-tooltip')
+  let irohInfoHovered = false
+  let irohInfoFocused = false
+  const showIrohRelayHelp = (visible: boolean): void => {
+    irohRelayHelp.hidden = !visible
+    irohRelayInfo.setAttribute('aria-expanded', String(visible))
+  }
+  irohRelayTooltip.addEventListener('mouseenter', () => { irohInfoHovered = true; showIrohRelayHelp(true) })
+  irohRelayTooltip.addEventListener('mouseleave', () => { irohInfoHovered = false; showIrohRelayHelp(irohInfoFocused) })
+  irohRelayInfo.addEventListener('focus', () => { irohInfoFocused = true; showIrohRelayHelp(true) })
+  irohRelayInfo.addEventListener('blur', () => { irohInfoFocused = false; showIrohRelayHelp(irohInfoHovered) })
+  irohRelayInfo.addEventListener('click', () => { showIrohRelayHelp(Boolean(irohRelayHelp.hidden)) })
+  irohRelayInfo.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { showIrohRelayHelp(false); event.preventDefault() }
+  })
+  irohRelayTooltip.append(irohRelayInfo, irohRelayHelp)
+  irohRelayTitle.append(irohRelayTooltip)
   const irohRelayMode = element('select', 'dsh-mobile-control__input'); irohRelayMode.setAttribute('aria-label', t('irohRelayTitle'))
   // The options are kept by reference: disabling a choice must not depend on
   // the select's option collection being available.
@@ -2286,36 +2322,136 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const option = element('option'); option.value = value; option.textContent = label; option.selected = value === 'default'; irohRelayModeOptions.push(option); irohRelayMode.append(option)
   }
   const irohRelayCustom = element('input', 'dsh-mobile-control__input'); irohRelayCustom.type = 'text'; irohRelayCustom.placeholder = t('irohRelayCustomPlaceholder'); irohRelayCustom.hidden = true; irohRelayCustom.setAttribute('aria-label', t('irohRelayCustom'))
+  const irohRelayPolicy = element('select', 'dsh-mobile-control__input dsh-mobile-control__iroh-relay-policy')
+  irohRelayPolicy.setAttribute('aria-label', t('irohRelayPolicy'))
+  irohRelayPolicy.hidden = true
+  const strictPolicyOptions: HTMLOptionElement[] = []
+  for (const [value, label] of [['mixed', t('irohRelayMixed')], ['custom-only', t('irohRelayCustomOnly')], ['relay-only', t('irohRelayOnly')]] as const) {
+    const option = element('option')
+    option.value = value
+    option.textContent = label
+    if (value !== 'mixed') {
+      option.disabled = true
+      strictPolicyOptions.push(option)
+    }
+    irohRelayPolicy.append(option)
+  }
+  irohRelayPolicy.value = 'mixed'
+  const irohPolicyNote = element('p', 'dsh-mobile-control__component-note')
+  irohPolicyNote.textContent = t('irohRelayPolicyRequired')
+  irohPolicyNote.hidden = true
+  const irohRePair = element('p', 'dsh-mobile-control__component-note')
+  irohRePair.textContent = t('irohRelayRePair')
+  irohRePair.hidden = true
   const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
   const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
   const irohRelayNote = element('p', 'dsh-mobile-control__component-note'); irohRelayNote.textContent = t('irohRelaySidecarRequired'); irohRelayNote.hidden = true
   const irohRelayUpdate = element('button', 'dsh-mobile-control__secondary'); irohRelayUpdate.type = 'button'; irohRelayUpdate.textContent = t('updateOfficial'); irohRelayUpdate.hidden = true
   const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle'); irohPathStatus.hidden = true
   const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
-  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayUpdate, irohRelayPrivacy)
+  const irohRelayProbes = element('ul', 'dsh-mobile-control__component-note dsh-mobile-control__iroh-relay-probes')
+  irohRelayProbes.hidden = true
+  const probeLabel = (result: unknown): string => {
+    switch (result) {
+      case 'ok': return t('irohProbeOk')
+      case 'dns': return t('irohRelayReasonDns')
+      case 'tls': return t('irohProbeTls')
+      case 'timeout': return t('irohRelayReasonTimeout')
+      case 'error': return t('irohRelayReasonTransport')
+      case 'disabled': return t('irohProbeDisabled')
+      default: return '—'
+    }
+  }
+  const renderIrohProbes = (probes: unknown): void => {
+    for (const row of Array.from(irohRelayProbes.children)) row.remove()
+    irohRelayProbes.hidden = true
+    if (!Array.isArray(probes)) return
+    for (const probe of probes) {
+      if (probe === null || typeof probe !== 'object' || typeof probe.url !== 'string') continue
+      const row = element('li')
+      const home = probe.selected === true ? ` · ${t('irohProbeHome')}` : ''
+      row.textContent = `${probe.url}${home}\nHTTPS · ${probeLabel(probe.https)} / QAD · ${probeLabel(probe.qad)}`
+      irohRelayProbes.append(row)
+      irohRelayProbes.hidden = false
+    }
+  }
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelayPolicy, irohPolicyNote,
+    irohRePair, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayUpdate, irohRelayProbes, irohRelayPrivacy)
   let irohRelayDirty = false
   let irohRelayBusy = false
-  irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
+  let irohPolicySupported = false
+  let irohSavedStrict = false
+  let irohSavedInvalid = false
+  let irohSavedMode = 'default'
+  let irohSavedPolicy = 'mixed'
+  let irohSavedUrls: string[] = []
+  // Compare canonical origins, so case, an omitted slash, order and duplicates
+  // do not turn an unchanged save into a disruptive reconnect.
+  const canonicalIrohUrls = (urls: string[]): string[] => [...new Set(urls.map(value => {
+    try { return new URL(value).href } catch { return value }
+  }))].sort()
+  let irohRePairRequired = false
+  const refreshIrohPolicy = (): void => {
+    const custom = irohRelayMode.value === 'custom'
+    irohRelayCustom.hidden = !custom
+    irohRelayPolicy.hidden = !custom
+    irohPolicyNote.hidden = !custom || irohPolicySupported
+    const strict = custom && irohRelayPolicy.value !== 'mixed'
+    irohRePair.hidden = !strict && !irohSavedStrict && !irohRePairRequired
+    irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy || (strict && !irohPolicySupported)
+  }
+  irohRelayMode.addEventListener('change', () => {
+    irohRelayDirty = true
+    if (irohRelayMode.value === 'custom') irohRelayPolicy.value = irohPolicySupported ? 'custom-only' : 'mixed'
+    refreshIrohPolicy()
+  })
+  irohRelayPolicy.addEventListener('change', () => {
+    irohRelayDirty = true
+    refreshIrohPolicy()
+  })
   irohRelayCustom.addEventListener('input', () => { irohRelayDirty = true })
   irohRelaySave.addEventListener('click', () => {
-    if (irohRelayBusy || remoteProviderBusy) return
+    if (irohRelayBusy || remoteProviderBusy || irohRelaySave.disabled) return
     const mode = irohRelayMode.value === 'official' ? 'official' : irohRelayMode.value === 'custom' ? 'custom' : 'default'
     // Only the custom list carries URLs; the other modes are chosen by name.
     const body = mode === 'custom'
-      ? { mode, urls: irohRelayCustom.value.split(/[\s,]+/u).map(value => value.trim()).filter(value => value !== '') }
+      ? { mode, urls: irohRelayCustom.value.split(/[\s,]+/u).map(value => value.trim()).filter(value => value !== ''), policy: irohRelayPolicy.value }
       : { mode }
+    const policy = mode === 'custom' ? irohRelayPolicy.value : 'mixed'
+    const urls = canonicalIrohUrls(mode === 'custom' ? body.urls ?? [] : [])
+    const unchanged = !irohSavedInvalid && mode === irohSavedMode && policy === irohSavedPolicy
+      && JSON.stringify(urls) === JSON.stringify(irohSavedUrls)
+    if (unchanged) {
+      irohRelayDirty = false
+      irohRelayStatus.textContent = t('irohRelaySaved')
+      return
+    }
+    const policyChanged = policy !== irohSavedPolicy
+    const removedOldRelay = irohSavedUrls.some(url => !urls.includes(url))
+    const nextStrict = mode === 'custom' && policy !== 'mixed'
+    const confirmRePair = (irohSavedStrict || nextStrict) && (policyChanged || removedOldRelay)
+    if (confirmRePair && !window.confirm(t('irohRelayConfirmRePair'))) return
+    const strictTransition = confirmRePair || (policyChanged && mode === 'custom' && policy !== 'mixed')
+    const requestBody = confirmRePair ? { ...body, confirmRePair: true } : body
     irohRelayBusy = true
+    remoteSnapshotEpoch += 1
+    irohRelayMode.disabled = true
+    irohRelayCustom.disabled = true
+    irohRelayPolicy.disabled = true
     irohRelaySave.disabled = true
     irohRelayUpdate.disabled = true
     irohInstall.disabled = true
     irohRelayStatus.textContent = t('saving')
-    void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(body) })
+    void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(requestBody) })
       .then(payload => {
         // The busy flag is cleared before the panel is repainted: a repaint
         // while the request is still busy skips the saved values and leaves
         // the controls disabled for good.
         irohRelayDirty = false
         irohRelayBusy = false
+        clearIrohPairing()
+        irohRePairRequired ||= strictTransition
+        irohPairStatus.textContent = ''
         irohRelayStatus.textContent = t('irohRelaySaved')
         renderRemote(payload as Record<string, unknown>)
       },
@@ -2324,7 +2460,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohRelayBusy = false
         irohRelayMode.disabled = remoteProviderBusy
         irohRelayCustom.disabled = remoteProviderBusy
-        irohRelaySave.disabled = !irohInstalled || remoteProviderBusy
+        irohRelayPolicy.disabled = remoteProviderBusy
+        refreshIrohPolicy()
         irohRelayUpdate.disabled = remoteProviderBusy
         irohInstall.disabled = remoteProviderBusy
       })
@@ -2347,6 +2484,15 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohPeersStatus = element('p', 'dsh-mobile-control__component-note'); irohPeersStatus.setAttribute('role', 'status'); irohPeersStatus.setAttribute('aria-live', 'polite')
   const irohPeersList = element('ul', 'dsh-mobile-control__iroh-peers-list')
   irohPeers.append(irohPeersHeader, irohPeersHelp, irohPeersStatus, irohPeersList)
+  const irohPeerPaths = new Map<string, string>()
+  const irohPeerLabels = new Map<string, HTMLElement>()
+  const irohPathText = (path: unknown): string => {
+    if (path === null || typeof path !== 'object') return ''
+    const { kind, remote } = path as Record<string, unknown>
+    if (kind === 'direct') return t('irohPathDirect')
+    if (kind === 'relay') return t('irohPathRelay', { remote: typeof remote === 'string' ? remote : '' })
+    return ''
+  }
   let irohPeerRows: HTMLElement[] = []
   let irohPeerForgetButtons: HTMLButtonElement[] = []
   let irohPeersBusy = false
@@ -2360,6 +2506,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const renderIrohPeers = (devices: readonly unknown[]): void => {
     for (const row of irohPeerRows) row.remove()
     irohPeerRows = []
+    irohPeerLabels.clear()
     irohPeerForgetButtons = []
     if (devices.length === 0) {
       irohPeersStatus.textContent = t('irohPeersEmpty')
@@ -2377,7 +2524,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       const meta = element('span', 'dsh-mobile-control__iroh-peer-meta')
       const nameEl = element('strong'); nameEl.textContent = name
       const stateEl = element('span', 'dsh-mobile-control__component-note'); stateEl.textContent = `${id.slice(0, 12)} · ${online ? t('irohPeersOnline') : t('irohPeersOffline')}`
-      meta.append(nameEl, stateEl)
+      const pathEl = element('span', 'dsh-mobile-control__component-note dsh-mobile-control__iroh-peer-path')
+      pathEl.textContent = irohPeerPaths.get(id) ?? ''
+      irohPeerLabels.set(id, pathEl)
+      meta.append(nameEl, stateEl, pathEl)
       const forget = element('button', 'dsh-mobile-control__secondary'); forget.type = 'button'; forget.textContent = t('irohPeersForget')
       forget.disabled = irohPeersBusy || remoteProviderBusy
       forget.addEventListener('click', () => {
@@ -3744,28 +3894,43 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       option.disabled = !irohRelaySupported && option.value !== 'default'
     }
     irohRelayNote.hidden = !irohInstalled || irohRelaySupported
-    irohRelayUpdate.hidden = !irohInstalled || irohRelaySupported || !irohSupported || !irohUpdateAvailable
+    irohPolicySupported = irohRelaySupported && irohRelayConfig.policySupported === true
+    irohSavedStrict = irohRelayConfig.mode === 'custom' && (irohRelayConfig.policy === 'custom-only' || irohRelayConfig.policy === 'relay-only')
+    irohSavedInvalid = irohRelayConfig.invalid === true
+    irohSavedMode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
+    irohSavedPolicy = irohSavedStrict ? String(irohRelayConfig.policy) : 'mixed'
+    irohSavedUrls = canonicalIrohUrls(irohSavedMode === 'custom' && Array.isArray(irohRelayConfig.urls)
+      ? irohRelayConfig.urls.filter((value): value is string => typeof value === 'string') : [])
+    for (const option of strictPolicyOptions) option.disabled = !irohPolicySupported
+    irohRelayUpdate.hidden = !irohInstalled || (irohRelaySupported && irohPolicySupported) || !irohSupported || !irohUpdateAvailable
     if (!irohRelayDirty && !irohRelayBusy) {
       const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
       irohRelayMode.value = mode
-      irohRelayCustom.hidden = mode !== 'custom'
+      const policy = irohRelayConfig.policy
+      irohRelayPolicy.value = mode === 'custom' && (policy === 'custom-only' || policy === 'relay-only') ? policy : 'mixed'
       irohRelayCustom.value = mode === 'custom' && Array.isArray(irohRelayConfig.urls)
         ? irohRelayConfig.urls.filter((value): value is string => typeof value === 'string').join(', ')
         : ''
+      if (irohSavedInvalid) irohRelayStatus.textContent = t('irohRelayInvalid')
     }
     irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
     irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
-    irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy
+    irohRelayPolicy.disabled = remoteProviderBusy || irohRelayBusy
+    refreshIrohPolicy()
     if (!irohVerifying) irohRelayUpdate.disabled = remoteProviderBusy || irohRelayBusy
-    const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
-      ? irohProvider.path as Record<string, unknown> : {}
-    if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
-      irohPathStatus.textContent = t('irohPathDirect')
-    } else if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'relay') {
-      irohPathStatus.textContent = t('irohPathRelay', { remote: typeof irohPath.remote === 'string' ? irohPath.remote : '' })
-    } else {
-      irohPathStatus.textContent = t('irohPathIdle')
+    const irohRunning = irohProvider.running === true && irohProvider.state === 'ready'
+    irohPeerPaths.clear()
+    if (irohRunning && Array.isArray(irohProvider.paths)) {
+      for (const path of irohProvider.paths) {
+        if (path === null || typeof path !== 'object' || typeof path.peer !== 'string') continue
+        const text = irohPathText(path)
+        if (text !== '') irohPeerPaths.set(path.peer, text)
+      }
     }
+    for (const [id, label] of irohPeerLabels) label.textContent = irohPeerPaths.get(id) ?? ''
+    const currentPath = irohRunning ? irohPathText(irohProvider.path) : ''
+    irohPathStatus.textContent = currentPath || t('irohPathIdle')
+    renderIrohProbes(irohProvider.relayProbes ?? data.relayProbes)
     const originProvider = providers.origin !== null && typeof providers.origin === 'object' ? providers.origin as Record<string, unknown> : {}
     const originConfiguration = originProvider.configuration !== null && typeof originProvider.configuration === 'object'
       ? originProvider.configuration as Record<string, unknown> : {}
@@ -3963,6 +4128,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       irohPeersBusy = false
       for (const row of irohPeerRows) row.remove()
       irohPeerRows = []
+      irohPeerLabels.clear()
       irohPeerForgetButtons = []
       irohPeersStatus.textContent = iroh && irohInstalled ? t('irohPeersNotReady') : ''
     } else if (!irohPeersLoadedForSession && !irohPeersBusy) {
@@ -4165,6 +4331,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const data = await controlRequestJson('/api/mobile-access/remote/iroh/pairing/begin', { method: 'POST', body: '{}' })
     if (lifecycle.signal.aborted || remoteProvider !== 'iroh' || !remoteReady || generation !== remotePairingGeneration) return
     const record = data as Record<string, unknown>
+    if (record.relayPolicy !== undefined && record.relayPolicy !== 'mixed' && record.relayPolicy !== 'custom-only' && record.relayPolicy !== 'relay-only') {
+      irohPairStatus.textContent = t('irohPairingFailed')
+      return
+    }
     const qrSvg = typeof record.qrSvg === 'string' ? record.qrSvg : ''
     const code = typeof record.irohCode === 'string' ? record.irohCode : ''
     const expiresAt = typeof record.expiresAt === 'number' && Number.isFinite(record.expiresAt) ? record.expiresAt : 0
@@ -4179,6 +4349,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const field of fields) descriptor[field] = record[field]
     if (Array.isArray(record.relay) && record.relay.length > 0 && record.relay.every(item => typeof item === 'string')) {
       descriptor.relay = record.relay
+    }
+    if (record.relayPolicy === 'custom-only' || record.relayPolicy === 'relay-only') {
+      descriptor.relayPolicy = record.relayPolicy
     }
     activeIrohDescriptor = JSON.stringify(descriptor)
     activeIrohPairExpiresAt = expiresAt
@@ -6627,6 +6800,111 @@ async function refreshCssLegacy(style: HTMLStyleElement, signal: AbortSignal, st
 /** The seat helpers below only need the control's public handle. */
 type MobileControlHandle = { remove: () => void; toggle: () => void; isOpen: () => boolean }
 
+const HIDE_DESKTOP_FOOTER = 'dsh-mobile:desktop:hide-footer'
+
+function DesktopMobileAccessSettings({ t, close, open, subscribe, getVisible, save }: {
+  t: ControlMessageTranslator
+  close: () => void
+  open: () => void
+  subscribe: (listener: () => void) => () => void
+  getVisible: () => boolean
+  save: (visible: boolean) => boolean
+}): ReactElement {
+  const visible = useSyncExternalStore(subscribe, getVisible)
+  const [failed, setFailed] = useState(false)
+  return createElement('div', { className: 'dsh-mobile-desktop-settings' },
+    createElement('button', {
+      type: 'button', 'aria-controls': CONTROL_PANEL_ID, 'aria-haspopup': 'dialog',
+      onClick: () => { close(); open() },
+    }, t('openMobileAccess')),
+    createElement('label', null,
+      createElement('input', {
+        type: 'checkbox', checked: visible,
+        onChange: (event: { currentTarget: HTMLInputElement }) => {
+          setFailed(!save(event.currentTarget.checked))
+        },
+      }), t('showMobileAccessInSidebar')),
+    failed && createElement('div', { role: 'alert' }, t('mobileAccessPreferenceFailed')))
+}
+
+function installDesktopMobileAccess(ctx: ClientContext): () => void {
+  const { slots } = ctx
+  const control = installControl()
+  const locale = selectedMobileControlLocale()
+  const t = controlTranslator(locale)
+  // DSH can mount the same section in Plugins and in the Settings dialog.
+  const listeners = new Set<() => void>()
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+  let showFooter = true
+  const getVisible = (): boolean => showFooter
+  let settingsAvailable = false
+  let disposed = false
+  let disposeFooter: (() => void) | undefined
+  let pendingOpen: number | undefined
+
+  // Remove the entire slot entry so a hidden button leaves no empty sidebar seat.
+  const syncFooter = (): void => {
+    if (disposed || ctx.fiber?.isLive === false) return
+    // The section can outlive the launcher when the host revokes settings access.
+    if (settingsAvailable && !showFooter && slots.entries?.('sidebar.settings').length !== 0) {
+      disposeFooter?.()
+      disposeFooter = undefined
+    } else if (disposeFooter === undefined) {
+      disposeFooter = slots.inject('sidebar.footer.action', () => slots.register<{ wide: boolean }>(
+        { name: 'sidebar.footer.action', id: 'dsh-mobile', order: 40 },
+        ({ wide }) => renderMobileFooterAction({ wide, control, locale, t }),
+      ))
+    }
+  }
+  const save = (visible: boolean): boolean => {
+    try {
+      if (visible) window.localStorage.removeItem(HIDE_DESKTOP_FOOTER)
+      else window.localStorage.setItem(HIDE_DESKTOP_FOOTER, '1')
+    } catch { return false }
+    showFooter = visible
+    syncFooter()
+    for (const listener of listeners) listener()
+    return true
+  }
+  const open = (): void => {
+    // Let the host release its settings dialog and focus trap first.
+    window.clearTimeout(pendingOpen)
+    pendingOpen = window.setTimeout(() => {
+      pendingOpen = undefined
+      if (!control.isOpen()) control.toggle()
+    }, 0)
+  }
+  const stopWatchingLauncher = slots.subscribe?.('sidebar.settings', syncFooter)
+  const disposeSettings = slots.inject('settings.section', () => {
+    try { showFooter = window.localStorage.getItem(HIDE_DESKTOP_FOOTER) !== '1' }
+    catch { showFooter = true }
+    const remove = slots.register<{ close: () => void }>(
+      { name: 'settings.section', id: 'dsh-mobile', order: 65, label: () => t('mobileAccess') },
+      ({ close }) => createElement(DesktopMobileAccessSettings, { t, close, open, subscribe, getVisible, save }),
+    )
+    settingsAvailable = true
+    syncFooter()
+    return () => {
+      remove()
+      settingsAvailable = false
+      syncFooter()
+    }
+  })
+  syncFooter()
+  return () => {
+    disposed = true
+    listeners.clear()
+    stopWatchingLauncher?.()
+    window.clearTimeout(pendingOpen)
+    disposeSettings()
+    disposeFooter?.()
+    control.remove()
+  }
+}
+
 /** Translator surface `controlTranslator` returns. */
 type ControlMessageTranslator = (key: MessageKey, values?: Readonly<Record<string, string | number>>) => string
 
@@ -6765,6 +7043,12 @@ export const CONTROL_STYLES = `
 html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-region:initial}
 .dsh-mobile-control__mask{position:absolute;inset:var(--dsh-frame-chrome-top,0) 0 0;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.45));backdrop-filter:var(--dsw-mask-blur);pointer-events:auto;-webkit-app-region:no-drag}
 .dsh-mobile-control__mask[hidden]{display:none}
+.dsh-mobile-desktop-settings{display:grid;gap:16px;justify-items:start;padding:16px;color:var(--dsw-alias-label-primary);font:14px/1.5 system-ui}
+.dsh-mobile-desktop-settings button{min-height:36px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:10px;color:inherit;background:var(--dsw-alias-bg-layer-2);font:inherit;cursor:pointer}
+.dsh-mobile-desktop-settings button:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-mobile-desktop-settings label{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+.dsh-mobile-desktop-settings input{width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}
+.dsh-mobile-desktop-settings [role=alert]{color:var(--dsw-alias-state-error-primary,#b42318)}
 .dsh-mobile-control__panel{box-sizing:border-box;width:min(704px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow-y:auto;padding:16px;border:0;border-radius:16px;background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:0 12px 34px rgb(15 23 42 / 13%)}.dsh-mobile-control__remote-columns{display:grid;grid-template-columns:minmax(230px,300px) minmax(0,1fr);gap:14px;align-items:start;max-height:calc(100vh - 330px)}
 /* Centered modal panel (settings-style): dimmed backdrop, 800px card, 28px radius. */
 .dsh-mobile-control{inset:0;display:flex;align-items:center;justify-content:center;padding:max(24px,var(--dsh-frame-overlay-top,24px)) 24px}
@@ -6851,7 +7135,17 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-relay{margin-top:0}
 .dsh-mobile-control__iroh-relay .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-relay .dsh-mobile-control__component-note{margin:0}
 .dsh-mobile-control__iroh-relay select,.dsh-mobile-control__iroh-relay input{width:100%;box-sizing:border-box;min-height:36px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:13px/1.4 system-ui}
-.dsh-mobile-control__iroh-relay input[hidden]{display:none}
+.dsh-mobile-control__iroh-relay [hidden]{display:none}
+.dsh-mobile-control__iroh-relay-title{position:relative;display:flex;align-items:center;gap:6px}
+.dsh-mobile-control__iroh-relay-tooltip{display:inline-flex}
+.dsh-mobile-control__iroh-relay-info{width:44px;height:44px;flex:0 0 44px;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;font:600 12px/1 system-ui}
+.dsh-mobile-control__iroh-relay-info span{display:grid;place-items:center;width:16px;height:16px;margin:auto;border:1px solid currentColor;border-radius:50%}
+.dsh-mobile-control__iroh-relay-info:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.dsh-mobile-control__iroh-relay-help{position:absolute;z-index:20;top:100%;left:0;width:min(360px,100%);box-sizing:border-box;margin:0;padding:12px 14px;white-space:pre-line;overflow-wrap:anywhere;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);box-shadow:0 4px 16px #0003;font:13px/1.5 system-ui}
+.dsh-mobile-control__iroh-relay-probes{list-style:none;padding:0;white-space:pre-line;overflow-wrap:anywhere}
+.dsh-mobile-control__iroh-peer-path:empty{display:none}
+.dsh-mobile-control__iroh-peer-path{overflow-wrap:anywhere}
+.dsh-mobile-control__iroh-relay-probes li+li{margin-top:6px}
 .dsh-mobile-control__iroh-relay .dsh-mobile-control__secondary{align-self:flex-start;min-height:32px}
 .dsh-mobile-control__iroh-peers{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;padding:0}
 .dsh-mobile-control__iroh-peers[hidden]{display:none}
@@ -7458,16 +7752,7 @@ export function apply(ctx: ClientContext): void {
         } finally { await removal }
       }
     }
-    const removeControl = installDshLanguageBoundSurface(() => {
-      const control = installControl()
-      const triggerLocale = selectedMobileControlLocale()
-      const t = controlTranslator(triggerLocale)
-      const disposeSlot = ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register<{ wide: boolean }>(
-        { name: 'sidebar.footer.action', id: 'dsh-mobile', order: 40 },
-        ({ wide }) => renderMobileFooterAction({ wide, control, locale: triggerLocale, t }),
-      ))
-      return () => { disposeSlot(); control.remove() }
-    })
+    const removeControl = installDshLanguageBoundSurface(() => installDesktopMobileAccess(ctx))
     return () => { disposeClientModuleDialogs(); removeControl(); removeCustom(); removeVoiceSession(); removeDraftTransfer(); style.remove() }
   }, 'dsh-mobile: stock mobile adaptation and local control')
 }

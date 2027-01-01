@@ -2,6 +2,8 @@
 
 pub mod i18n;
 pub mod relay_health;
+mod relay_policy;
+pub use relay_policy::{allow_incoming, policy_alpn, relay_builder, RelayPolicy};
 
 #[cfg(unix)]
 mod unix_private;
@@ -166,16 +168,7 @@ pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> 
     if urls.is_empty() {
         return Ok(None);
     }
-    let map = iroh::RelayMap::empty();
-    for url in urls {
-        let relay: iroh::RelayUrl = url
-            .parse()
-            .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
-        map.insert(
-            relay.clone(),
-            std::sync::Arc::new(iroh::RelayConfig::from(relay)),
-        );
-    }
+    let map = iroh::RelayMap::try_from_iter(urls.iter().map(String::as_str))?;
     map.extend(&iroh::RelayMode::Default.relay_map());
     Ok(Some(iroh::RelayMode::Custom(map)))
 }
