@@ -2,7 +2,7 @@
 
 [English](<IOS_SHELL.en.md>) · [文档索引](<README.md>)
 
-> **可选的纯源码预览。** 需要在 Xcode 中自行构建 iPhone 外壳。本项目不提供签名安装包、TestFlight 版本、App Store 下载或托管 APNs 中继。iPhone 和 iPad 用户仍可优先使用[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)。模拟器与真机测试的范围见[验证状态](<#验证状态>)。
+> **可选的纯源码预览。** 需要在 Xcode 中自行构建 iPhone 外壳。本项目不提供签名安装包、TestFlight 版本、App Store 下载或托管 APNs 中继。iPhone 和 iPad 用户仍以[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)为最简单的选择。模拟器与真机测试的范围见[验证状态](<#验证状态>)。
 
 ## 这个预览是什么
 
@@ -224,7 +224,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
-| 不签名模拟器测试 | 以往使用 Xcode 27.2（27B52）在自有模拟器上本地运行。iOS 26.5 受控信任通道（完整套件）：**150/150**，无跳过。iOS 27.2 纯测试通道：**60/60**（排除 90 项依赖信任的测试），无跳过。iOS 27.2 受控信任通道（完整套件）：**150/150**，无跳过。 | 仅验证了这些本地模拟器测试，不代表 CI 已通过 |
+| 不签名模拟器测试 | 以往使用 Xcode 27.2（27B52）在专用模拟器上本地运行。iOS 26.5 受控信任通道（完整套件）：**150/150**，无跳过。iOS 27.2 纯测试通道：**60/60**（排除 90 项依赖信任的测试），无跳过。iOS 27.2 受控信任通道（完整套件）：**150/150**，无跳过。 | 仅验证了这些本地模拟器测试，不代表 CI 已通过 |
 | 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 三项检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement；（3）对 2026-12-14 开发签名真机产物执行 `codesign -d --entitlements :-` 确认内嵌 `aps-environment = development` | 已验证源码元数据、专用模拟器构建及开发签名构建；正式签名产物内嵌 entitlement 未验证 |
 | 推送桥接与按注册项授权 | 注入权限和注册回调，含等待令牌期间撤销权限；检查备份标记与回环 `WKWebView` 页面 | 仅模拟器；真实 APNs 回调和备份／恢复未验证 |
 | 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；严格回复：只有页面返回布尔值 `true` 才原位打开，非布尔的真值回复或抛出错误都会回退；在外壳未询问页面就直接回退加载之前，会先请求已注册 Origin 上已提交且空闲的页面丢弃其仍持有的点击，该请求为尽力而为，不等待回复，也不会拖延加载；文档提交前不执行任何脚本；被取代的回复，或在遮罩下到达且同一授权有更新点击在等待的旧回复，都不会加载，而另一授权的待处理点击不会阻止回退；不再观察路由器的所有者绝不会从过期回复加载；在已确认的“忘记网关”清理被挂起期间到达的拒绝回复，或在被询问的视图仍存活时持久化注册项已被替换后的拒绝回复，都不会加载；冷点击经场景与委托两条入口以任意顺序送达时只产生一次导航；重复、缺失和已过期的接收方情形 | 自动化检查：模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道。真实系统通知点击已于 2026-12-14 在物理 iPhone 17 Pro Max（iOS 27.2.1）上经 Apple 的 Sandbox APNs 验证，开发签名外壳与网关页面来自同一提交：热点击原位打开了目标会话，冷点击启动 App 并进入了该会话；两者均未崩溃（此前的异步通知委托在改为同步前每次点击都会崩溃）。 |
