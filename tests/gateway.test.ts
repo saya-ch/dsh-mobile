@@ -3899,7 +3899,7 @@ describe('a refused bind explains itself without duplicating the failure', () =>
   it('explains an address that is no longer on this machine', () => {
     // The address is gone, not the port: Tailscale disconnecting is the common case, and it hands out
     // 100.64.0.0/10 addresses.
-    const address = '100.104.155.29:3443'
+    const address = '100.64.0.1:3443'
     const hint = bindFailureHint('EADDRNOTAVAIL', address, 'win32') ?? ''
     expect(hint).toContain(address)
     expect(hint).toContain('is not available on this machine')
