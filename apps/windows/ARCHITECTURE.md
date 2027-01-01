@@ -108,7 +108,7 @@
 - **更新流程无签名**：安装包未做代码签名，首次运行会触发 SmartScreen。
 - **更新链从未端到端跑通**：下载、`.sha256` 校验、启动安装程序和重新打开这条链路只有单元测试与发布选择逻辑的回放，没有在真实 Windows 上完整跑过一次；更新单测刻意不启动真实安装程序。
 - **iroh `phone-sim` 能力差异**：当前通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径报告与中继故障探测。
-- 安装程序是 **per-user**（`PrivilegesRequired=lowest`，`{autopf}` 解析到 `%LocalAppData%\Programs`），不提权、不弹 UAC、不用 `runas`；`UsePreviousAppDir=yes` 让已装在用户目录的旧版原地升级。数据目录写不进去时由 `AppDataPaths` 回退到 `%LOCALAPPDATA%\DshMobile\data` 并迁移旧数据，不靠提权解决。静默安装结束后 `[Run]` 段重新打开客户端，升级不需要用户手动找图标。
+- 安装程序是 **per-user**（`PrivilegesRequired=lowest`，`{autopf}` 解析到 `%LocalAppData%\Programs`），不提权、不弹 UAC、不用 `runas`；`UsePreviousAppDir=yes` 让已装在用户目录的旧版原地升级。数据目录写不进去时由 `AppDataPaths` 回退到 `%LOCALAPPDATA%\DshMobile\data` 并迁移旧数据，不靠提权解决。静默安装结束后 `[Run]` 段以 `runasoriginaluser` 重新打开客户端，升级不需要用户手动找图标。
 
 ## 界面语言
 
