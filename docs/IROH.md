@@ -15,7 +15,7 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
 - 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.5` 发行版按平台下载（按 MiB 计：Windows x64 约 15.3 MiB、Linux x64 约 24.6 MiB、macOS x64 约 18.4 MiB、macOS arm64 约 18.0 MiB；安装或更新按钮按当前平台以一位小数显示约 15.3 / 24.6 / 18.4 / 18.0 MB，数值按 MiB 换算），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
 - DSH Mobile 保持启用；iroh 默认关闭。局域网独立运行，远程通道为单选，切换到 iroh 会停止之前的远程通道。
 
-Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务岛实时进度、桌面任务小组件、同电脑局域网↔远程自动切换，以及设备列表后台可达性检测（未连接时没有隧道可探测）。
+Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务岛实时进度、主屏幕任务小组件、同电脑局域网↔远程自动切换，以及设备列表后台可达性检测（未连接时没有隧道可探测）。
 
 ## 使用
 
@@ -81,7 +81,7 @@ Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务�
 - **当前源码中的 Windows 断线恢复**。会话中 iroh 暂时断线时，客户端按 `1s / 3s / 6s / 12s / 20s` 的间隔重试。用户取消、撤权或凭据终态错误会终止重试。系统唤醒、网络地址或可用性变化时，客户端检查连接。网络事件防抖为 2 秒，连续事件最多等待 5 秒。`native-probe` 超时为 10 秒。使用 `0.1.0-alpha.5` 或更高版本时，Windows 还可通过 stdin 向 `phone-sim` 发送 `network-change`。
 - **当前源码中的 Android 断线恢复**。QUIC 原地恢复最多在 12 秒内尝试两次。收到终态拒绝时立即停止。
 - **Rust sidecar 跨平台唤醒检测、原地 `network-change` 与撤权识别（已包含于已发布的 `0.1.0-alpha.5` sidecar，合并了未单独发布的 `0.1.0-alpha.4`）**：`native/iroh-host` 新增基于 `SystemTime` / `Instant` 跳变对比的 `sleep_watch`（覆盖 Linux/macOS 挂起期间单调时钟冻结场景）、`host` 与 `phone-sim` 的 `{"version":1,"type":"network-change"}` stdin 命令，以及 `phone-sim` 对宿主撤权关闭码（`1`, `revoked`）的显式报错。
-- **DSH Mobile 中继（香港）仅打洞、超时回退 n0（已包含于已发布的 `0.1.0-alpha.5`；本地排空正例已验证，公网/真机/企业 VPN 待验证）**：在 `mode: 'official'` 且 sidecar 版本 `>= 0.1.0-alpha.4`（含当前固定 `0.1.0-alpha.5`）时，插件会额外传 `--relay-fallback-n0`。新版宿主与客户端在首轮 TLS 握手通过 `ConnectOptions::with_additional_alpns` 零额外 RTT 协商 `dsh-mobile-iroh/1`（旧客户端/旧宿主自动回落 `dsh-mobile-iroh/0` 且永不收到迁移消息）。若经香港中继连接超过 10 秒仍未升级为直连，宿主会按需懒启动纯 n0 端点（同 `SecretKey`、不发布 Pkarr 记录）并通过控制流发送 `Wire::RelayMigrate`；客户端原地新建纯 n0 连接并切换活跃会话，保持本机回环监听不断开。`0.1.0-alpha.5` 通过专用 `dsh-mobile-iroh/1-drain` ALPN 标记迁移连接：新流转到新连接，旧连接上已开始的流自然排空，而非立即强制关闭；普通重连仍替换旧会话。本地回退正例已验证迁移时旧下载与 WebSocket 不断，支持这一排空行为；公网香港迁移、真机 Wi-Fi↔5G 切换及企业 VPN 抓包仍待验证，不能据此承诺所有实网环境无缝。若 n0 不可达则保留原连接；**`custom` 自定义中继模式保持原有同池竞速行为，不会自动回退 n0。** 对仍使用 `0.1.0-alpha.3` 或更早客户端的流量，仍建议在香港中继服务端配置 `client_rx` 带宽限速。
+- **DSH Mobile 中继（香港）仅打洞、超时回退 n0（已包含于已发布的 `0.1.0-alpha.5`；本地排空正例已验证，公网/真机/企业 VPN 待验证）**：在 `mode: 'official'` 且 sidecar 版本 `>= 0.1.0-alpha.4`（含当前固定 `0.1.0-alpha.5`）时，插件会额外传 `--relay-fallback-n0`。新版宿主与客户端在首轮 TLS 握手通过 `ConnectOptions::with_additional_alpns` 零额外 RTT 协商 `dsh-mobile-iroh/1`（旧客户端/旧宿主自动回落 `dsh-mobile-iroh/0` 且永不收到迁移消息）。若经香港中继连接超过 10 秒仍未升级为直连，宿主会按需懒启动纯 n0 端点（同 `SecretKey`、不发布 Pkarr 记录）并通过控制流发送 `Wire::RelayMigrate`；客户端原地新建纯 n0 连接并切换活跃会话，保持本机回环监听不断开。`0.1.0-alpha.5` 通过专用 `dsh-mobile-iroh/1-drain` ALPN 标记迁移连接：新流转到新连接，旧连接上已开始的流自然排空，而非立即强制关闭；普通重连仍替换旧会话。本地回退正例已验证迁移时旧下载与 WebSocket 不断，支持这一排空行为；公网香港迁移、真机 Wi-Fi↔5G 切换及企业 VPN 抓包仍待验证，不能据此承诺所有实网环境无缝。若 n0 不可达则保留原连接；**`custom` 自定义中继模式保持原有同池竞速行为，不会自动回退 n0。** 对仍使用 `0.1.0-alpha.3` 或更早 sidecar，或 `0.8.15` 或更早 App 的流量，仍建议在香港中继服务端配置 `client_rx` 带宽限速。
 
 隐私边界：**中继（含可选的 DSH Mobile 中继（香港）`https://relay.saya.work/`、n0 中继及自定义中继）只转发端到端加密流量，能看到 IP、节点 ID 与流量大小，看不到内容**；TLS 仍在手机/客户端与电脑网关之间端到端终止。混合模式的 n0 发现服务同样会看到你的节点 ID 与 IP；严格策略禁用该公共发现，但自建中继仍保留上述元数据可见性。
 
