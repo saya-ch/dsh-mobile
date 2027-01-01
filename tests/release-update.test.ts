@@ -149,10 +149,10 @@ describe('profile-local release updates', () => {
     expect(isRegistryPluginSpec('0.3.0 - 0.4.0')).toBe(true)
     expect(isRegistryPluginSpec('latest')).toBe(true)
     expect(isRegistryPluginSpec('next-1')).toBe(true)
-    expect(isRegistryPluginSpec('link:C:/develop/dsh-mobile')).toBe(false)
+    expect(isRegistryPluginSpec('link:C:/src/dsh-mobile')).toBe(false)
     expect(isRegistryPluginSpec('file:../dsh-mobile')).toBe(false)
     expect(isRegistryPluginSpec('../dsh-mobile')).toBe(false)
-    expect(isRegistryPluginSpec('C:\\develop\\dsh-mobile')).toBe(false)
+    expect(isRegistryPluginSpec('C:\\src\\dsh-mobile')).toBe(false)
     expect(isRegistryPluginSpec('saya-ch/dsh-mobile')).toBe(false)
     expect(isRegistryPluginSpec('github:saya-ch/dsh-mobile')).toBe(false)
     expect(isRegistryPluginSpec('npm:dsh-mobile-fork@0.4.0')).toBe(false)
@@ -369,7 +369,7 @@ describe('profile-local release updates', () => {
   })
 
   it('never offers to overwrite a linked source checkout', async () => {
-    const directory = await profileDirectory('link:C:/develop/dsh-mobile')
+    const directory = await profileDirectory('link:C:/src/dsh-mobile')
     const manager = new PluginReleaseManager({
       profileDirectory: directory,
       installedVersion: '0.3.2',

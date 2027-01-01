@@ -36,7 +36,7 @@ function publisherEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 it('locates Git Bash within default, custom and per-user Git installations', () => {
   expect(gitBashPath('C:/Program Files/Git/mingw64/libexec/git-core')).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
-  expect(gitBashPath('C:/develop/Git/mingw64/libexec/git-core\n')).toBe('C:\\develop\\Git\\bin\\bash.exe')
+  expect(gitBashPath('C:/Tools/Git/mingw64/libexec/git-core\n')).toBe('C:\\Tools\\Git\\bin\\bash.exe')
   expect(gitBashPath('C:/Users/test/AppData/Local/Programs/Git/mingw32/libexec/git-core')).toBe('C:\\Users\\test\\AppData\\Local\\Programs\\Git\\bin\\bash.exe')
 })
 
