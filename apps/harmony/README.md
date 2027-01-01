@@ -14,7 +14,7 @@ This is an **unreleased community preview** (`0.1.0-alpha.1`), not a published D
 - **Exact-origin web session**: install the four host-only secure Session/CSRF cookie aliases and open the DSH mobile web page; keep top-level navigation on the exact HTTPS origin; include safe-area immersion, 2vp progress bar, theme-aware error overlay (Retry and Switch computer), `lastDocumentPath` persistence, and back-handler preserving `accessStep(-1)`/`backward()`.
 - **Exact-origin `WebMessagePort` bridge**: uses a single-use `initToken` and exact-origin handshake with no `javaScriptProxy`/`registerJavaScriptProxy`. Only `clipboard.write`, `auth.renew`/`auth.renew.cancel`, `mobile.switch-computer`, `mobile.display-scale.{get,set}`, `files.save.{begin,append,finish,cancel}`, `device.revoked`, `keyboard.subscribe`/`keyboard.state`, `page.background`, and `page.scroll` are supported. `clipboard.read`, `camera.capture`, `files.pick`, `notification.*`, `share`, and `files.share` are deliberately omitted.
 - **In-app downloads**: handled via ArkWeb `WebDownloadDelegate` through a short staging path (`<= 255` bytes), saved via `DocumentViewPicker.save()`, with staging cleanup afterward.
-- **Locales, dark theme and settings**: 8 interface languages (`en`, `zh_CN`, `ja`, `ko`, `es`, `fr`, `de`, `it`) plus follow system, light/dark/system themes (13 color tokens each), display scale (80–125%), auto-connect toggle, redacted in-memory client log viewer/copy/clear, and About with bundled `THIRD_PARTY_NOTICES.txt`.
+- **Locales, dark theme and settings**: 8 interface languages (`en`, `zh_CN`, `ja`, `ko`, `es`, `fr`, `de`, `it`) plus follow system, light/dark/system themes (13 color tokens), display scale (80–125%), auto-connect toggle, redacted in-memory client log viewer/copy/clear, and About with bundled `THIRD_PARTY_NOTICES.txt`.
 - **Host UA recognition**: `USER_AGENT` is `DSHMobileHarmonyOS/0.1.0-alpha.1`; `src/client-platform.ts` recognizes `DSHMobileHarmonyOS/`, `HarmonyOS`, and `OpenHarmony` before `Android`/`Linux`.
 
 This preview does not include iroh transport, a background task service, voice permission, or persistent native notifications. See [ARCHITECTURE.en.md](ARCHITECTURE.en.md) for the layer diagram and module map.
@@ -71,7 +71,7 @@ These tests execute the actual portable ArkTS policy through the repository's Ty
 
 Before claiming physical-device support, verify every item on a HarmonyOS 6.0.0 (API 20) device or AGC cloud-debug handset:
 
-- [ ] Pairing and startup: pasted `dsh1.`/`dsh2.` link, manual origin, zero-permission `PasteButton`, system QR scan, UDP broadcast LAN discovery, and startup auto-connect;
+- [ ] Pairing and startup: pasted `dsh1.`/`dsh2.` link, manual origin, zero-permission `PasteButton`, system QR scan, UDP/HTTPS LAN discovery, and startup auto-connect;
 - [ ] Multi-channel and shared `instanceId`: `LAN` and remote entries coexist under `deviceKey` (`mode:instanceId`), plus rename, reorder, 15s `HOME` status polling and 5s undo-delete;
 - [ ] TLS and session lifecycle: pair → web → renew → revoke, private-CA WSS, certificate rotation, cancellation, and page close if clearing old SSL decisions fails;
 - [ ] 302 and boundary interception: redirect to `/mobile-access/login` across `onLoadIntercept`, `onOverrideUrlLoading` and `onPageBegin`, and external HTTPS links opening in the system browser only on explicit selection;

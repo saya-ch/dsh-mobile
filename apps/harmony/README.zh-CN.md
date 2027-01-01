@@ -27,7 +27,7 @@
 - RCP 直接使用内存中的固定 CA，所有原生请求都禁用重定向，并通过 `ValidationCallback` 针对该 CA 校验证书链、hostname 和有效期，不假设网关轮换叶密钥时仍能使用叶公钥 pin。无凭据 `/mobile-access/discovery` 仅提供发现元数据，不构成信任依据。
 - 设备记录经 HUKS AES-256-GCM 加密。解密失败按 fail-closed 抛出 `DeviceStorageUnavailable`，不等于设备列表为空，也不得覆盖原数据；失败或中断会话调用 `abortSession`。
 - SSL 例外必须同时满足 `Untrusted`、配对的 HTTPS/WSS authority、基于已保存 CA 的链／主机名／有效期校验。其他 SSL 错误一律取消；清理旧 SSL 决策失败会关闭页面。
-- Cookie 主机作用域不区分端口，别名批次按主机串行执行；连接同一主机的另一个网关会替换该主机的会话别名。如需同时保留两个独立网页会话，请使用不同主机名。过期失败的 Origin 写入加密待清理列表（`pending_cookie_origins_v1`），在同主机重新安装新别名时清理。
+- Cookie 主机作用域不区分端口，别名批次按主机串行执行；连接同一主机的另一个网关会替换该主机的会话别名。如需同时保留两个独立网页会话，请使用不同主机名。过期失败的 Origin 写入加密重试列表（`pending_cookie_origins_v1`），在同主机重新安装新别名时清理。
 - 客户端日志仅在内存中保留最多 120 条记录，写入前脱敏配对 key、token、Cookie、认证头、fragment 与 43 位不透明令牌。客户端**没有**崩溃上报或 Sentry 集成，不发送任何遥测数据。
 - 删除本机记录只会删除本地加密凭据。如需撤销访问，请在电脑端 Mobile Access 页面撤销设备。
 - 工程不得包含签名私钥、真实 CA、真实设备令牌或私人对话。默认关闭 `setWebDebuggingAccess(false)`。
@@ -52,7 +52,7 @@ hvigorw clean --no-daemon
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 ```
 
-Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和构建，支持 `--build-mode debug|release|both`（默认为 `debug`）与 `--prepare-only`（缓存预热）。将 `HARMONY_CLI_URL` 设为官方 Linux 工具地址；`HARMONY_CLI_DIR` 可指定私有本地工具缓存目录（默认为 `${XDG_CACHE_HOME:-$HOME/.cache}/dsh-mobile-harmony-cli`，模式 `0700`，执行符号链接／属主／可写权限检查并写入 `.verified-sha256` 标记）。生成的 `oh_modules`、依赖解析锁文件和 HAP 产物不是签名材料。
+Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和构建，支持 `--build-mode debug|release|both`（默认为 `debug`）与 `--prepare-only`（缓存预热）。将 `HARMONY_CLI_URL` 设为官方 Linux 工具地址；`HARMONY_CLI_DIR` 可指定私有本地工具缓存目录（默认为 `${XDG_CACHE_HOME:-$HOME/.cache}/dsh-mobile-harmony-cli`，模式 `0700`，执行符号链接／属主／可写权限检查并写入 `.verified-sha256` 标记）。生成的 `oh_modules`、依赖解析锁文件和 HAP 产物不是源码签名材料。
 
 `.github/workflows/harmony.yml` 在 API 20 Linux CLI `6.0.0.878` 上编译 debug 与 release 两个**未签名** HAP，执行 `npm run check:harmony-project` 与 `tests/harmony-*.test.ts`，仅上传 `harmony-development-hap` 构建产物，不发布任何 Release。真机安装需要开发者自己的鸿蒙签名配置；未签名 HAP、浏览器测试或 Node 测试都不能称为真机验收。
 
@@ -65,7 +65,7 @@ npm run check:harmony-project
 npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-async-policy.test.ts tests/harmony-product-policy.test.ts tests/harmony-project.test.ts
 ```
 
-这些测试通过仓库的 TypeScript 工具链（`tests/harmony-arkts-loader.ts`）直接运行实际的可移植 ArkTS 策略，覆盖 URL/会话策略与 `apps/mobile/contract/url-policy-cases.json` 对齐、18 个非可路由 IPv4 网段、桥接协议与日志脱敏、资源/词典/版本对齐、权限限制与静态接线。它们**不执行**鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie、TLS 或 `DocumentViewPicker`。
+这些测试通过仓库的 TypeScript 工具链（`tests/harmony-arkts-loader.ts`）直接运行实际的可移植 ArkTS 策略，覆盖 URL/会话策略与 `apps/mobile/contract/url-policy-cases.json` 对齐、18 个非可路由 IPv4 网段、桥接协议与日志脱敏、资源/词典/版本对齐、清单约束与静态接线。它们**不执行**鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie、TLS 或 `DocumentViewPicker`。
 
 ## API 20 真机与云调试验收清单
 
@@ -76,7 +76,7 @@ npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-async-policy.t
 - [ ] TLS 与会话生命周期：配对 → 网页 → 续期 → 撤销、私有 CA 的 WSS、证书轮换、失败取消、清除旧 SSL 决策失败时关闭页面；
 - [ ] 302 与边界拦截：跳转到 `/mobile-access/login` 在 `onLoadIntercept`、`onOverrideUrlLoading` 和 `onPageBegin` 下的表现，以及仅用户明确点击的外部 HTTPS 链接交由系统浏览器打开；
 - [ ] 桥接协议：精确 origin `WebMessagePort` 单次 `initToken` 握手（确认真机 ArkWeb 下发的 `MessageEvent.origin` 与 `expectedOrigin` 精确匹配）、`clipboard.write`、`auth.renew` / `auth.renew.cancel`、`mobile.switch-computer`、`mobile.display-scale.{get,set}`、`files.save.*`、`device.revoked`、`keyboard.subscribe`、`page.background`、`page.scroll`；确认未暴露 `javaScriptProxy` 与禁用能力；
-- [ ] 应用内下载：`WebDownloadDelegate` 短路径暂存（`<= 255` 字节）、超长或中文文件名、取消保存、完成后暂存清理与 `DocumentViewPicker.save()`；
+- [ ] 应用内下载：`WebDownloadDelegate` 短路径暂存（`<= 255` 字节）、超长或非 ASCII 文件名、取消保存、完成后暂存清理与 `DocumentViewPicker.save()`；
 - [ ] 键盘与导航：`loadContent` 回调内 `setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)` 的实际效果、草稿保持、`accessStep(-1)`/`backward()` 返回键与安全区避让；
 - [ ] 主题、语言与日志：浅色/深色/跟随系统、8 种语言切换、显示缩放 80–125%、内存客户端日志查看/复制/清空且确认无敏感值泄漏；
 - [ ] 原生容错与清理：RCP `httpEventsHandler` 超限响应取消、并发 `onSslErrorEvent` 单次结算取消、HUKS `abortSession` 清理、`DeviceStorageUnavailable` fail-closed 行为、同主机不同端口 Cookie 替换及 `pending_cookie_origins_v1` 重试清理。
