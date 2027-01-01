@@ -72,7 +72,7 @@ Existing pairings are bound to an exact HTTPS Origin. Switching from a temporary
 | The plugin reports `cpolar region is invalid` | Same startup loading failure (panel will not open until fixed and DSH is restarted). The format starts with a lowercase letter, followed only by lowercase letters, digits or underscores, up to 32 characters. Also confirm the identifier is valid for the account reservation. |
 | cpolar rejects the name or fails to start | Check the current plan, account, reserved name and region; inspect the error and follow cpolar's current instructions. The plugin does not treat the requested value as a successfully returned public address. |
 | Health responds but workspaces do not load | Check pairing authorization and the actual WebSocket connection using connection diagnostics; a successful health request does not establish a working session. |
-| Data or listeners changed after editing | Check for omitted fields from the original complete `config`; restore the original paths and access settings from your backup. Do not delete pairing files. |
+| The plugin fails to load and the panel will not open, or data or listeners change after editing | Check for fields omitted from the original complete `config` (this reports `invalid config` and refuses to load, or changes the paths and access settings). Restore the complete fields from your backup and fully restart DSH; do not delete pairing files. |
 
 ## Security boundaries
 
