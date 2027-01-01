@@ -128,13 +128,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Preserve the original permission error when access to a TLS certificate or key is denied. Only a failed `listen` call receives port guidance ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 - Distinguish FRP launch and version-check failures from a damaged install. Check execution permissions and system security logs. After a configuration check fails, the plugin checks FRP status in sequence with other component operations. The `frpc --version` command has a five-second timeout ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 
-## Android 0.8.16 - 2026-12-27
-
-### Android
-
-- Update saved iroh relay lists from authenticated native pairing, renewal and successful probe responses, including an empty list for Default (iroh / n0), without requiring a new pairing ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-- Flush WebView cookies in the background to reduce the risk of blocking input when pausing an Activity, finishing a page load or installing a session. Session installs for the same host wait for the write to finish. When clearing site data, a new navigation or a Back action cancels the old recovery redirect ([#601](https://github.com/saya-ch/dsh-mobile/pull/601)).
-
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)
