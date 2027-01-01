@@ -22,7 +22,7 @@ Cards and copied reports identify **Configuration, Computer-side check, and Phon
 
 A successful configured-proxy fallback is labelled as the computer's proxy egress. It does not erase private system-DNS context or establish that the phone uses that proxy. Inactive LAN configuration and firewall items should not be interpreted as remote-entry failures.
 
-Script inspection uses the authenticated request's public Peer API without fabricating an identity. A failed optional observation remains explicitly unverified, not a claim that no competing plugin exists, while other network results remain available. Rejected authentication still refuses the report.
+Script inspection uses the authenticated request's public Peer API without fabricating an identity. A failed optional observation remains explicitly unverified, not a claim that no other remote plugins exist, while other network results remain available. Rejected authentication still refuses the report.
 
 ## Funnel inside the same tailnet
 
@@ -36,14 +36,14 @@ This result requires comparison rather than marking public ingress failed or hea
 
 ## Investigate the failed stage
 
-- **DNS**: compare system resolution and network policy. Public DoH is not silently introduced.
+- **DNS**: check system resolution and network policy; compare against another network first. Public DoH is not silently introduced.
 - **Connect**: check route, port and ingress; a refused TCP connection does not identify a proxy, certificate or pairing problem.
 - **TLS**: check certificate, hostname and proxy path. Never disable certificate or hostname verification.
 - **Timeout**: only establishes that the probe did not finish within its budget, not the failed hop.
 - **HTTP**: check whether provider policy or reverse-proxy routing blocks the health path. No pairing credentials are sent.
 - **Unknown**: insufficient evidence to classify; raw errors, URLs and response contents are not copied into the report.
 
-Working conversations with failed customization need separate manifest, CSS, script and event-stream investigation. Transport errors, parser rejection and upstream HTTP rejection are distinct; see [slow-link diagnostics](SLOW_CONNECTIONS.en.md). Local readiness for iroh or an own reverse proxy is not public-route acceptance; see [iroh](IROH.en.md) and [own reverse proxy](SELF_HOSTED_ORIGIN.en.md).
+Working conversations with failed customization need separate manifest, CSS, script and event-stream investigation. For `http failure`, transport errors, parser rejection and upstream HTTP rejection are distinct; see [slow-link diagnostics](SLOW_CONNECTIONS.en.md). Local readiness for iroh or an own reverse proxy is not public-route acceptance; see [iroh](IROH.en.md) and [own reverse proxy](SELF_HOSTED_ORIGIN.en.md).
 
 ## macOS: timeout when opening a workspace folder
 
@@ -53,9 +53,9 @@ Before leaving the Mac unattended, start DSH the way you normally run it and ope
 
 Before leaving, use an already paired device on the intended remote channel, open **the same folder** in the web directory picker, and confirm that it lists the contents. Gateway health and terminal `ls` do not test DSH's access to the folder. If macOS prompts, address it and retry with the existing pairing; do not reset system permissions or reinstall the plugin.
 
-After a remote channel becomes ready, the Mobile Access panel may also offer Full Disk Access. This is optional guidance for unattended access to protected folders; it does not block pairing or remote access. The button only opens System Settings and the plugin never changes permissions itself.
+After a remote channel becomes ready, the Mobile Access panel may also offer Full Disk Access. This is optional guidance to reduce protected-folder prompts during unattended access; it does not block pairing or remote access. The button only opens System Settings and the plugin never changes permissions itself.
 
-If iroh opens sessions but the mobile customisation fails, also record the App, WebView and plugin versions, the full text of the message and when it appeared. If you can open the network panel, record only which of the manifest, CSS, scripts or update stream failed and whether it received an HTTP status or the connection was cut; there is no need to export the whole request. A `parser` log line on its own is not the same thing as a particular customisation request.
+If iroh opens sessions but the mobile customization fails, also record the App, WebView and plugin versions, the full text of the message and when it appeared. If you can open the network panel, record only which of the manifest, CSS, scripts or update stream failed and whether it received an HTTP status or the connection was cut; there is no need to export the whole request. A `parser` log line on its own is not the same thing as a particular customization request.
 
 ## Share the report
 
