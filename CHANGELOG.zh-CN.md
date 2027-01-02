@@ -198,6 +198,37 @@
 - Android 各语言移除 iroh 实验性措辞。
 - 保持既有 Android 包名、签名者与已保存配对，支持就地升级。
 
+## 0.9.19 - 2026-12-22
+
+### 插件
+
+- 减少在 iPhone 与 iPad 上滑动加载更早消息时的跳转；已在内存中的页面不受影响。
+- 当 DSH 自带自动分页器时交由其加载更早消息；若已取回的页面仍停留在“加载更早”，在顶部附近向下轻拉并在滚动停止后可显露该页。旧版 DSH 维持原有手势控制。
+- 将无法读取的 Windows 防火墙探测报告为未知而非缺失（[#548](https://github.com/saya-ch/dsh-mobile/pull/548)）。
+- 在已保存路径加载完成前禁用诊断 WebSocket 路径编辑，并将远程提供方的保存／连接绑定到操作启动时提交的提供方（[#551](https://github.com/saya-ch/dsh-mobile/pull/551)、[#552](https://github.com/saya-ch/dsh-mobile/pull/552)）。
+- 历史挂起后仍保持显式关闭的推送状态可见，并忽略迟到的刷新结果（[#553](https://github.com/saya-ch/dsh-mobile/pull/553)）；在就绪／配对等待结束后释放 iroh 子进程监听器、取消过期的阅读模式滚动帧、在发起预取时即开始会话预取冷却，并在关停排空前中止组件下载（[#554](https://github.com/saya-ch/dsh-mobile/pull/554)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)）。
+- 在 Windows 上遇到托管证书重命名争用时重试，同时保留首个错误并清理临时文件（[#562](https://github.com/saya-ch/dsh-mobile/pull/562)）。
+- 原生 App 续期会话并刷新资源期间隐藏自定义认证提示，并保留 70 秒兜底超时（[#564](https://github.com/saya-ch/dsh-mobile/pull/564)）。
+- 高负载下按单设备公平配额与最近最少使用顺序淘汰网关会话，减少繁忙设备续期时挤掉其他设备的会话（[#561](https://github.com/saya-ch/dsh-mobile/issues/561)、[#565](https://github.com/saya-ch/dsh-mobile/pull/565)）。
+
+## Android 0.8.14 - 2026-12-22
+
+- 在 15 秒轮询与事件流重连期间复用任务进度会话，不再每次请求都续期。删除配对、清除站点数据，或设备被撤销／过期时清除缓存的会话与锁，并防止进行中的续期重新写回缓存（[#561](https://github.com/saya-ch/dsh-mobile/issues/561)、[#565](https://github.com/saya-ch/dsh-mobile/pull/565)）。由 [@owenzhao](https://github.com/owenzhao) 报告。
+- 升级后兼容上一版任务灵动岛的删除指纹，确保首次滑动即可划掉既有通知。断开失败的后台事件流连接，并在服务重新绑定时重置即时 401 重试预算（[#567](https://github.com/saya-ch/dsh-mobile/pull/567)）。
+- 保持既有 Android 包名、签名者与已保存配对，支持就地升级。
+
+## Android 0.8.13 - 2026-12-21
+
+- 当仅 `step` 或 `tool` 变化时不再重新发送任务灵动岛通知。这两个字段不会渲染在通知中，但此前参与了内容标识并导致每次事件都轮换删除令牌。现在同一轮次内的步骤／工具进展会保留原记录与删除令牌，避免未变化的常驻内容唤醒锁屏；真实的任务、计数、连接、语言和主题变化仍会更新。由 [@owenzhao](https://github.com/owenzhao) 在 [#558](https://github.com/saya-ch/dsh-mobile/issues/558) 中报告。
+
+## Android 0.8.12 - 2026-12-18
+
+- 修复 Android 0.8.11 的后台 ANR。设备偏好变更回调不再重入任务进度存储锁，存储也会在释放该锁后再发布进度，从而消除主线程与 WorkManager 之间的锁顺序死锁。支持就地升级并保留既有配对。
+
+## Android 0.8.11 - 2026-12-18
+
+- 修复两个 Android 0.8.10 APK 的启动崩溃。保留启动期间 WorkManager 使用的 Room 构造函数，并在两个发布产物中校验它。支持就地升级并保留既有配对。
+
 ## Android 0.8.10 - 2026-12-18
 
 - 可以在常驻通知中查看运行中的任务，也可以从手机桌面添加任务小组件；点按任务可打开对应配对电脑上的会话。

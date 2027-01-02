@@ -62,7 +62,8 @@
 
 - [贡献指南](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md)：本地检查、浏览器与 Android 验证、发布要求。
 - [安全说明](../SECURITY.md)：配对授权、TLS、组件清理与私密漏洞反馈。
-- [贡献记录](../CONTRIBUTORS.md)与[更新记录](../CHANGELOG.zh-CN.md)：分别查看社区参与和版本变化。
+- [贡献记录](../CONTRIBUTORS.md)与[更新记录](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.zh-CN.md)：分别查看社区参与和版本变化。
+- 仅在仓库阅读（不随 npm 包发布）：[实时任务进度 API](https://github.com/saya-ch/dsh-mobile/blob/main/docs/TASK_PROGRESS_API.md)、[Android 焦点通知与小米超级岛](https://github.com/saya-ch/dsh-mobile/blob/main/docs/FOCUS_NOTIFICATION_AND_SUPER_ISLAND.md)、[小米应用商店提交与通知配置](https://github.com/saya-ch/dsh-mobile/blob/main/docs/XIAOMI_SUBMISSION.md)、[Android Chrome 网页推送设计](https://github.com/saya-ch/dsh-mobile/blob/main/docs/ANDROID_CHROME_WEB_PUSH.md)。
 
 ## 赞助商接入 / Sponsor setup
 
@@ -70,7 +71,7 @@ README 赞助商提供的接入说明：
 
 | 服务 | 中文 | English |
 | --- | --- | --- |
-| Infistar 无限星河AI（模型 API） | [接入说明](INFISTAR.md) | [Infistar setup](INFISTAR.en.md) |
+| Infistar 无限星河AI（模型 API） | [接入说明](https://github.com/saya-ch/dsh-mobile/blob/main/docs/INFISTAR.md) | [Infistar setup](https://github.com/saya-ch/dsh-mobile/blob/main/docs/INFISTAR.en.md) |
 
 ## 历史验证 / Historical records
 

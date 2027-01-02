@@ -181,7 +181,7 @@ const hit = await action.evaluate(element => {
 if (!hit) throw new Error('Save target is obscured')
 ```
 
-中心点命中只是起点，不能替代边缘点按、滚动、焦点与状态检查。具体启动和验证流程见[贡献指南](../CONTRIBUTING.md#select-behavior-checks)。
+中心点命中只是起点，不能替代边缘点按、滚动、焦点与状态检查。具体启动和验证流程见[贡献指南](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md#select-behavior-checks)。
 
 ### 真机补充
 

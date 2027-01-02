@@ -84,7 +84,7 @@ Use short 150–240ms state/navigation transitions. Respect `prefers-reduced-mot
 
 ## Brand artwork
 
-- Default app artwork: `assets/brand/app-icon-master.png` shows the whale-themed character holding a phone. Keep this as the default identity and README icon; do not add text or watermarks. The app also offers six existing DeepSeek whale-mark color variants through native Launcher aliases. Selecting one changes only the launcher artwork, not the package, signer or paired data; it does not make this community app an official DeepSeek client.
+- Default app artwork: `assets/brand/app-icon-master.png` shows the whale-themed character holding a phone. Keep this as the default identity and README icon; do not add text or watermarks. The app offers 10 launcher icons in total via native Launcher aliases: 4 mascot poses (Whale girl A/B/C/D) and 6 existing DeepSeek whale-mark color variants (blue, navy, teal, grey, black, white). Selecting one changes only the launcher artwork, not the package, signer or paired data; it does not make this community app an official DeepSeek client.
 - Repository hero: use `assets/brand/repository-hero.png`; the existing image includes the DSH Mobile title at left and a character with a desktop scene at right. Keep README copy outside the image rather than duplicating its built-in title.
 
 ## Delivery checklist

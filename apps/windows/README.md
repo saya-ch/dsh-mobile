@@ -10,7 +10,7 @@
 
 ## 下载
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)**· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)** · [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导**选择安装位置**（默认 `%LocalAppData%\Programs\DshMobile`，不需要管理员权限），完成后从开始菜单启动，也可以勾选创建桌面快捷方式。
 
@@ -23,7 +23,7 @@
 <details>
 <summary>需要便携版（不写注册表、整个文件夹可拷走）</summary>
 
-[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip)· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
+[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip) · [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
 
 解压到任意可写目录，运行 `DshMobile.Win.exe`。不安装任何东西，也不写注册表；整个文件夹可以拷走，`data\` 就在程序旁边。
 
@@ -80,7 +80,7 @@
 - **凭据加密**：设备令牌用 Windows 账户加密保存在本目录，换台电脑或换个用户就要重新配对。
 - **下载与权限**：与网关同源的下载（含同源 `blob:https://` 链接，保留 WebView2 建议文件名）经保存对话框落盘，非网关地址与跨源/多段 `blob:` 阻止；页面可用麦克风（走电脑端语音），摄像头与其他权限一律拒绝。
 - **页面零注入**：顶栏是窗口级原生控件，不注入也不改动页面 DOM。
-- **崩溃上报**：客户端会把错误堆栈匿名上报到 Sentry，只包含堆栈和少量诊断字段（版本、平台、错误类型）。发送前移除请求体、Cookie、请求头、机器名、账户标识、设备信息与堆栈里的本机路径；不采集屏幕内容，也不记录你的操作。可在本目录 `data/settings.json` 中设置 `"CrashReportingEnabled": false` 关闭，或用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭，改动在下次启动生效。本目录的 `THIRD_PARTY_NOTICES.md` 列出了第三方组件及其许可证。
+- **崩溃上报**：客户端会把错误堆栈匿名上报到 Sentry，只包含堆栈和少量诊断字段（版本、平台、错误类型）。发送前移除请求体、Cookie、请求头、机器名、账户标识、设备信息与堆栈里的本机路径；不采集屏幕内容，也不记录你的操作。可在本目录 `data/settings.json` 中设置 `"CrashReportingEnabled": false` 关闭，或用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭，改动在下次启动生效。第三方组件及其许可证列于 `THIRD_PARTY_NOTICES.md`（发布包内与本 README 同级，仓库内位于根目录）。
 
 ## 使用
 
@@ -93,7 +93,7 @@
 | 路径 | 内容 |
 | --- | --- |
 | `data\devices.json` | 已配对电脑（令牌经 Windows 账户加密） |
-| `data\settings.json` | 图标、主题、启动方式、通知开关 |
+| `data\settings.json` | 图标、主题、界面语言（`Language`）、启动方式、通知开关与崩溃上报开关（`CrashReportingEnabled`） |
 | `data\client.log` | 日志（超过 2 MB 自动轮转，保留上一份） |
 | `data\components\iroh\` | 已校验的 iroh 组件缓存 |
 | `data\webview2\` | WebView2 用户目录（缓存、Cookie） |

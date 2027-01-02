@@ -13,7 +13,9 @@
 | `App.xaml(.cs)` | 应用启动、系统深浅色跟随与 `DSH_MOBILE_THEME=light\|dark` 覆盖 |
 | `MainWindow.xaml(.cs)` | WPF 外壳：连接页 + 浏览器页、连接/重连编排、WebView2 边界策略、原生 TLS 固定校验（`VerifyPinnedOriginAsync`） |
 | `MainWindow.Devices.cs` / `MainWindow.DevicePage.cs` | 设备列表页的两个分部类：卡片渲染、可达状态接线、排序菜单、删除与 5 秒撤销（`Devices`），以及品牌标识、空状态的三种配对入口与方法页签（`DevicePage`）；设置页在 `MainWindow.xaml(.cs)` 中 |
-| `AppSettings.cs` | `data/settings.json`：图标、启动方式、主题、任务完成提醒、上次连接的电脑；缺文件或损坏时回退默认值，不报错 |
+| `MainWindow.Language.cs` | 设置页语言选择器接线：保存 `_settings.Language`、调用 `InterfaceLanguages.Apply` 并保留位置与大小原地重建 `MainWindow` |
+| `InterfaceLanguages.cs` | 随包发布的界面语言清单（`All`）及偏好到 `CultureInfo` 的校验、解析与应用 |
+| `AppSettings.cs` | `data/settings.json`：图标、启动方式、主题、界面语言（`Language`）、任务完成提醒、崩溃上报开关（`CrashReportingEnabled`）、上次连接的电脑；缺文件或损坏时回退默认值，不报错 |
 | `AppIcons.cs` | 与 Android 同款的 10 种启动图标（4 种吉祥物姿态 + 6 种鲸鱼），标题栏与托盘共用，预览取文件里最大一帧 |
 | `StartupBehavior.cs` | 启动后「显示设备列表」还是「自动连接上次的电脑」的决策；凭据过期或读不出的记录永不自动连接 |
 | `DeviceOrder.cs` | 列表显示顺序（`SortOrder`）与「上移一位 / 移到最前」，对齐 Android `PairedDeviceOrderPolicy` |
@@ -33,7 +35,9 @@
 | `PairingDescriptor.cs` | 解析 iroh 配对 JSON 描述符（EndpointId / Hostname / Origin / LocalPort / InstanceId / CA） |
 | `GatewayAuth.cs` | TLS 载体上的第二层授权：`native-pair` / `native-renew`，以及 `/mobile-access/ca.cer` 引导 |
 | `CertificatePolicy.cs` | 配对 CA 固定、叶子证书校验、CA 指纹锚定 |
-| `IrohCarrier.cs` | 管理固定版本的 `phone-sim` sidecar 进程；启动前复核二进制 pin |
+| `IrohCarrier.cs` | 管理固定版本的 `phone-sim` sidecar 进程；启动前复核二进制 pin，并支持 `--relay-url`、`--relay-policy` 与 stdin `network-change` |
+| `IrohNetworkRecoveryState.cs` | UI 调度器持有的 iroh 网络恢复围栏：防抖、探测代际、单次重试预算与终止性认证失败阻断 |
+| `IrohRecoveryPolicy.cs` | iroh 纯恢复策略：连接与自动重连退避、瞬态失败分类、自动重连条件与终止性认证失败判定 |
 | `SidecarProvisioner.cs` | 按固定 URL/字节数/SHA-256 获取并校验官方 sidecar，不随仓库分发二进制 |
 | `DeviceStore.cs` | 设备记录的原子读写、DPAPI 加密与逐次校验；`AdoptNewOrigin` 跟随搬家的网关（同 instanceId 才允许） |
 | `LanDiscovery.cs` | 局域网发现：UDP 公告校验、手输地址归一化、单点 `/mobile-access/discovery` 探测、网段扫描。`discovery` 只用于局域网与旧网关兼容回退，已不用于已配对设备的可达性判定 |
@@ -54,8 +58,9 @@
 客户端 ──SslStream──▶ 127.0.0.1:<LocalPort> ──sidecar──▶ QUIC(ALPN dsh-mobile-iroh/0) ──▶ 远端 Gateway
 ```
 
-- sidecar 参数：`phone-sim --data-dir <dir> --peer <EndpointId> --name … --proxy-listen 127.0.0.1:<LocalPort>`；首次配对追加 `--code <pairingCode>`。
+- sidecar 参数：`phone-sim --data-dir <dir> --peer <EndpointId> --name … --proxy-listen 127.0.0.1:<LocalPort>`；首次配对追加 `--code <pairingCode>`；已保存的自定义/官方中继通过 `--relay-url <origin>` 传入（需 sidecar `0.1.0-alpha.3+`），严格中继策略通过 `--relay-policy <custom-only|relay-only>` 传入（需 sidecar `0.1.0-alpha.5+`）。
 - Wire：带 code 走 `Pair`，不带 code 走 `Hello`（已配对设备免扫码重连）。
+- sidecar `0.1.0-alpha.5+` 支持经 stdin 发送 `{"version":1,"type":"network-change"}` 触发原地网络恢复，无需重启进程。
 - sidecar 使用 `presets::N0`（发现 + 中继）；本地回环只转发**原始 TLS 字节**，TLS 终点仍在远端 Gateway。
 - 客户端连 `127.0.0.1:<LocalPort>`，SNI 用远端 `Hostname`，叶子证书按固定 CA 校验。
 - **sidecar 不进仓库**：pin 的权威值在 `src/iroh-component.ts` 的 `IROH_COMPONENT_RELEASES['win32-x64']`；`SidecarProvisioner` 硬编码同值，`sidecar/manifest.json` 只是镜像，三处由 `scripts/check-windows-sidecar-pin.mjs` 在 `windows-client.yml` 中机器校验（升级上游 pin 时需同步）。`SidecarProvisioner` 首次使用时按固定 URL 下载、按字节数 + SHA-256 校验，或复用 DSH Mobile 插件已校验的副本（按已扎根的 `DSH_HOME` 查找，未设置时回退 `~/.dsh` 下的 `mobile-access\components\iroh\`）；损坏缓存删除重取；`IrohCarrier.StartAsync` 在启动进程前再校验一次，哈希不符拒绝启动。许可文本在仓库 `sidecar/` 下；`dotnet publish` 本身不复制它们，由发布流程复制到发布包的 `licenses/`。
@@ -118,12 +123,12 @@
 
 XAML 用 `{x:Static res:Strings.Key}` 绑定：键写错会导致编译失败。代价是 `x:Static` 只在
 元素加载时求值一次，切换语言需要重建窗口（本客户端只有两个窗口，设备列表本来就每次变更重建）。
-加入新语言只需新增一个 `Strings.<culture>.resx`，不必改代码。
+加入新语言需要新增 `Strings.<culture>.resx`，并在 `InterfaceLanguages.All`（`InterfaceLanguages.cs`）中注册（同时更新 `LocalizationTests.cs` 的测试覆盖）。
 
 ## 持久化与便携边界
 
-- `Root = AppContext.BaseDirectory`；`data/` 存放 `devices.json`、`settings.json`、`client.log`（达到 2 MB 轮转出 `client.log.1`）与 WebView2 用户目录 `data/webview2/`。
-- `settings.json` 保存图标、启动方式、主题、任务完成提醒开关和上次连接的电脑；它是外壳偏好，不是信任数据，损坏或缺失时按默认值继续运行。
+- `Root = AppContext.BaseDirectory`；默认使用 `<install>\data\`，当程序目录不可写时，`AppDataPaths` 会回退到 `%LOCALAPPDATA%\DshMobile\data`，并仅在目标文件尚不存在时复制已有的 `settings.json` / `devices.json`（复制失败会忽略错误并继续启动，原文件仍保留在安装目录）。数据目录存放 `devices.json`、`settings.json`、`client.log`（达到 2 MB 轮转出 `client.log.1`）与 WebView2 用户目录 `webview2/`。
+- `settings.json` 保存图标（`Icon`）、启动方式（`StartPage`）、主题（`Theme`）、界面语言（`Language`）、任务完成提醒开关（`BackgroundNotifications`）、崩溃上报开关（`CrashReportingEnabled`）和上次连接的电脑（`LastDeviceEndpointId`）；它是外壳偏好，不是信任数据，损坏或缺失时按默认值继续运行。
 - iroh 身份由 sidecar 强制存放于 `%USERPROFILE%\.dsh-mobile-win\iroh`（其私有目录 ACL 校验拒绝盘符根目录）。
 - sidecar 缓存于 `data/components/iroh/<version>/`，损坏或不匹配 pin 时删除重取，绝不启动未校验的二进制。
 - `deviceToken` 以 DPAPI(CurrentUser) 加密后落盘，不跨用户/跨机可用；一次性 `irohCode` / `gatewayToken` 从不持久化。
@@ -132,6 +137,6 @@ XAML 用 `{x:Static res:Strings.Key}` 绑定：键写错会导致编译失败。
 
 - 前置：.NET 8 SDK（x64）+ WebView2 Evergreen；构建与运行仅支持 Windows x64（见 README「系统要求」）。
 - 命令：`dotnet restore` / `dotnet build -c Release` / `dotnet test ../DshMobile.Win.Tests/DshMobile.Win.Tests.csproj -c Release`。
-- CI：`.github/workflows/windows-client.yml` 在 `windows-latest` 上执行同一组 restore/build/test 步骤（restore 测试项目，再以 `--no-restore` 构建主项目并测试）；不产出发布包，也不做 WebView2/真机验收。发布包只由 `.github/workflows/windows-release.yml` 在推送 `windows-v<版本>` 标签时产出（自包含 win-x64 目录 → zip 与安装包 + SHA-256 → 上传至 GitHub Release；仅带 `-` 的版本标记为预发布）。
+- CI：`.github/workflows/windows-client.yml` 在 `windows-latest` 上先运行 `scripts/check-windows-sidecar-pin.mjs` 与 `scripts/check-windows-release-version.mjs`，再分别 restore `DshMobile.Win.csproj -r win-x64` 与 `DshMobile.Win.Tests.csproj`，以 `--no-restore` 构建主项目并运行单元测试，随后执行 `dotnet publish` 预演与包内容检查（确认 `DshMobile.Win.exe`、`icons/app.ico`、10 个图标且无 `.pdb` 调试符号）；不产出发布包，也不做 WebView2/真机验收。发布包只由 `.github/workflows/windows-release.yml` 在推送 `windows-v<版本>` 标签时产出（自包含 win-x64 目录 → zip 与安装包 + SHA-256 → 上传至 GitHub Release；仅带 `-` 的版本标记为预发布）。
 - 单元测试：`DshMobile.Win.Tests/` 覆盖 `UrlPairing`、`PairingDescriptor`、`PairingTrustPolicy`（含 404 的 dsh2 硬失败 / dsh1 回退）、`CertificatePolicy`（`ValidateFetchedCa`、DNS/通配/IP SAN、固定 origin 前置校验）、`DeviceStore.Validate`（含 `AdoptNewOrigin` 与排序）、`DeviceOrder`、`DeviceStatus`/`DeviceReachability`、`StartupBehavior`、`ClientLog` 轮转、`PortableData`、`ConnectionDiagnosis`、`UpdateCheck`（含安装包/校验资产选择）、`UpdateInstaller`（校验值解析与比对、中断/超时/取消、校验不过不启动安装程序）、`WebView2Availability`、`SidecarProvisioner.Verify`、`LanDiscovery`（公告校验、手输归一化、子网推导、UDP 收听）、`SseParser`、`WebViewPolicy`（同源判定）；用例数与结果以实际运行 `dotnet test` 为准，文档不记录一次性本机结果。
 - 验收状态：iroh / 局域网 / 远程通道与 WebView2 五类策略尚未完成维护者真机验收；需要 Windows 机器按验收清单复核。

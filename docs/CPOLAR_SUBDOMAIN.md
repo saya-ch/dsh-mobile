@@ -41,7 +41,7 @@ DSH 加载器会整体替换条目的 `config`，不是逐键合并。因此不�
     allowedCidrs: [127.0.0.0/8]
     tls:
       mode: disabled
-    cpolarSubdomain: your-reserved-name
+    cpolarSubdomain: "your-reserved-name"
     cpolarRegion: cn_vip
 ```
 

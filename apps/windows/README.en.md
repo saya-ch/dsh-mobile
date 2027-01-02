@@ -23,7 +23,7 @@ The device token in `data\devices.json` is sealed with the current Windows accou
 <details>
 <summary>Need the portable build (no registry writes, folder you can carry)?</summary>
 
-[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip)  · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
+[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip) · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64.zip.sha256)
 
 Unzip into any writable folder and run `DshMobile.Win.exe`. Nothing is installed and nothing is written to the registry; the whole folder can be carried on a stick, with `data\` sitting beside the program.
 
@@ -80,7 +80,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 - **Encrypted credentials**: the device token is sealed with your Windows account; another machine or user means pairing again.
 - **Downloads and permissions**: downloads from the gateway's own origin (including same-origin `blob:https://` links, preserving the WebView2 suggested filename) go through a save dialog; off-gateway origins and cross-origin/multi-segment `blob:` URLs are blocked; the page may use the microphone (routed to the computer), the camera and every other permission is refused.
 - **No page injection**: the top bar is a native window control; the page DOM is neither injected nor modified.
-- **Crash reporting**: the client reports an error's stack to Sentry anonymously. Only the stack and a few diagnostic fields (version, platform, error type) are sent. Request bodies, cookies, headers, the machine name, account identifiers, device information and the local paths inside a stack are removed before sending; the screen is never captured and your actions are never recorded. Turn it off with `"CrashReportingEnabled": false` in this folder's `data/settings.json`, or with the `DSH_MOBILE_SENTRY_DISABLE=1` environment variable; a change takes effect on the next launch. `THIRD_PARTY_NOTICES.md` in this folder lists the third-party components and their licences.
+- **Crash reporting**: the client reports an error's stack to Sentry anonymously. Only the stack and a few diagnostic fields (version, platform, error type) are sent. Request bodies, cookies, headers, the machine name, account identifiers, device information and the local paths inside a stack are removed before sending; the screen is never captured and your actions are never recorded. Turn it off with `"CrashReportingEnabled": false` in this folder's `data/settings.json`, or with the `DSH_MOBILE_SENTRY_DISABLE=1` environment variable; a change takes effect on the next launch. Third-party components and their licences are listed in `THIRD_PARTY_NOTICES.md` (next to `README.md` in the published package, and at the repository root).
 
 ## Using it
 
@@ -93,7 +93,7 @@ Runtime data defaults to `data\` beside the executable; if that directory is not
 | Path | Contents |
 | --- | --- |
 | `data\devices.json` | Paired computers (token sealed with the Windows account) |
-| `data\settings.json` | Icon, theme, start behaviour, notification switch |
+| `data\settings.json` | Icon, theme, interface language (`Language`), start behaviour, notification switch and crash reporting switch (`CrashReportingEnabled`) |
 | `data\client.log` | Log (rotates at 2 MB, keeps one previous file) |
 | `data\components\iroh\` | Verified iroh component cache |
 | `data\webview2\` | WebView2 user folder (cache and cookies) |

@@ -321,12 +321,23 @@ export async function validateMobileSkill(root) {
     }
   }
 
-  // 3. Links & same-file anchors across all dynamically discovered .md files under packages/mobile-skill/
+  // 3. Links, same-file anchors & brittle line-number check across all dynamically discovered .md files under packages/mobile-skill/
   const allSkillMarkdown = listMarkdownRecursive(skillDir)
+  const fileLineExts = '(?:ts|tsx|mjs|cjs|js|jsx|kt|kts|cs|csproj|rs|go|swift|ets|md|json|yml|yaml|toml|sh|ps1|cpp|cc|c|h|hpp|xml|gradle|css|html)'
+  const pathRoots = '(?:src|apps|packages|scripts|native|tests|docs)'
+  const rootFiles = '(?:package\\.json|cordis\\.patch\\.yml|tsconfig\\.json|README(?:\\.en)?\\.md|CONTRIBUTING\\.md|GOVERNANCE\\.md|SECURITY\\.md|REVIEW\\.md|SOURCERY\\.md|CHANGELOG(?:\\.zh-CN)?\\.md)'
+  const brittleLineRef = new RegExp(
+    `(?<![A-Za-z0-9_./:-])((?:(?:\\.\\.?\\/)+)?(?:${pathRoots}\\/[A-Za-z0-9._/-]+\\.${fileLineExts}|${rootFiles})(?::L?\\d+(?:[:–-]\\d+)?|#L\\d+(?:[-–]L?\\d+)?))(?![A-Za-z0-9_])`
+    + `|https:\\/\\/github\\.com\\/saya-ch\\/dsh-mobile\\/blob\\/[^\\s)#]+#L\\d+(?:[-–]L?\\d+)?`,
+    'gu',
+  )
   for (const mdFile of allSkillMarkdown) {
     const doc = inspectDoc(mdFile)
     for (const err of doc.syntaxErrors) {
       failures.push(`${doc.rel}:${err.line}: ${err.message}`)
+    }
+    for (const match of doc.visible.matchAll(brittleLineRef)) {
+      failures.push(`${doc.rel}: brittle source line reference "${match[1] ?? match[0]}" (cite symbol, route, or config key instead)`)
     }
     for (const link of doc.links) {
       const decoded = decodeEntities(link.target)

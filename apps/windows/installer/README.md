@@ -11,13 +11,15 @@ pwsh apps/windows/installer/build-installer.ps1 -PublishDir <publish dir>
 ```
 
 The installer defaults to `{autopf}\DshMobile`, which with `PrivilegesRequired=lowest`
-resolves to `%LocalAppData%\Programs\DshMobile`, and it asks for no elevation. The
-client keeps its pairings, settings and log in `<install>\data` and runs unelevated, so
-the install directory has to be writable by the account that runs it — under
-`%ProgramFiles%` every launch would complain that the program folder is not writable and
-nothing it saved would survive. The directory page stays enabled, a Start Menu shortcut
-plus an optional desktop shortcut are created, and `<install>\data` is preserved when
-uninstalling unless the user explicitly chooses to delete it.
+resolves to `%LocalAppData%\Programs\DshMobile`, avoiding UAC prompts and keeping portable
+`<install>\data` writable by default. When installed into an unwritable folder (such as
+`%ProgramFiles%`), `AppDataPaths.cs` falls back to `%LOCALAPPDATA%\DshMobile\data`, and
+`MigratePortableData` copies `settings.json` and `devices.json` only when the destination
+file does not already exist in the fallback folder; copy errors are ignored so startup
+continues and original files remain in the install folder.
+The directory page stays enabled, a Start Menu shortcut plus an optional desktop shortcut
+are created, and `<install>\data` is preserved when uninstalling unless the user explicitly
+chooses to delete it.
 
 `Languages/ChineseSimplified.isl` is vendored from
 [kira-96/Inno-Setup-Chinese-Simplified-Translation](https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation)

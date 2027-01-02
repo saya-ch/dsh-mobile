@@ -53,7 +53,7 @@ All six categories default on **after** master opt-in. They cover authorized use
 
 | Category | Meaning |
 | --- | --- |
-| Questions | A public input request remains unresolved/answerable. A timed question that continues after timeout may still qualify; a queued matching answer suppresses the obsolete alert. |
+| Questions | A public input request remains unresolved/answerable. A timed question that continues after timeout may still qualify; a queued matching answer (or one currently being admitted from the inbox, `admitting`) suppresses the obsolete alert and is rechecked at provider preflight ([#623](https://github.com/saya-ch/dsh-mobile/issues/623)/[#624](https://github.com/saya-ch/dsh-mobile/issues/624)). |
 | Plans | An actual unresolved plan-review request. |
 | Approvals | A permission request actually dispatched through the public request lifetime, not merely an audit entry. |
 | Responses | An ordinary non-goal response has committed and remains current after coalescing. While the lead's subagent tree is still working, its response waits for the tree to settle so a team handoff notifies once; a newer lead turn supersedes the held alert. The wait does not extend the 30-minute outcome expiry counted from the source event: a tree still working when it passes produces no response alert. |
@@ -139,7 +139,7 @@ Android's native permission/SSE path stays independent of Apple and Chrome Web P
 
 Web Push, native iOS push (APNs) and Android task notifications all follow the [team response rule](<#what-can-notify>) when DSH provides the optional subagent service. A newer lead turn replaces a pending response, and a response still waiting after 30 minutes expires. Android can also notify from a progress snapshot, so Mobile keeps the lead task running until teammates finish. Child progress and failures still update immediately. Older hosts keep their previous timing.
 
-For everyday setup, send a test notification first, then check the categories you need. Keep the existing Home Screen installation and pairing data; reopen the page after updating the computer plugin to load its new interface. See [contribution checks](<../CONTRIBUTING.md#select-behavior-checks>) for packed runtime validation and maintenance commands.
+For everyday setup, send a test notification first, then check the categories you need. Keep the existing Home Screen installation and pairing data; reopen the page after updating the computer plugin to load its new interface. See [contribution checks](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md#select-behavior-checks) for packed runtime validation and maintenance commands.
 
 ## Verification status
 

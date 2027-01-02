@@ -221,6 +221,25 @@ describe('documentation checks', () => {
     ])
   })
 
+  it('reports duplicate SITE_INDEX urls including trailing-slash and /en-derived collisions', async () => {
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({
+        docs: [
+          { url: '/docs/sample/', path: 'docs/SAMPLE.md', en_path: 'docs/SAMPLE.en.md' },
+          { url: '/docs/sample', path: 'docs/SAMPLE.md', en_path: null },
+          { url: '/en/docs/sample/', path: 'docs/SAMPLE.en.md', en_path: null },
+        ],
+      }),
+      'docs/SAMPLE.md': '# Sample\n',
+      'docs/SAMPLE.en.md': '# Sample EN\n',
+      'README.md': '# Ok\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md', 'docs/SAMPLE.md', 'docs/SAMPLE.en.md'])).toEqual([
+      { file: 'docs/SITE_INDEX.json', line: 1, message: 'Duplicate SITE_INDEX url: /docs/sample' },
+      { file: 'docs/SITE_INDEX.json', line: 1, message: 'Duplicate SITE_INDEX url: /en/docs/sample/' },
+    ])
+  })
+
   it('validates fragments on known site routes against their backing Markdown file', async () => {
     const root = await fixture({
       'docs/SITE_INDEX.json': JSON.stringify({

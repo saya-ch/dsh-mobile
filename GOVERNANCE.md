@@ -41,7 +41,7 @@ Publishing requires the maintainer to tag and let the release workflow run. Thre
 | --- | --- | --- |
 | Plugin | `v<version>` | npm package and GitHub release |
 | Android app | `android-v<version>` | signed APKs, both variants, with a monotonic `versionCode` |
-| Windows client | `windows-v<version>` | prerelease archive and installer |
+| Windows client | `windows-v<version>` | portable archive and installer (prerelease when `<version>` carries a `-` suffix, stable otherwise) |
 
 The established Android signer is part of the contract. A change that would alter the package identity or require re-pairing existing users is a decision for the maintainer, not a side effect of a fix.
 

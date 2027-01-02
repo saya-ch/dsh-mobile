@@ -187,7 +187,8 @@ Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `d
 
 - **iOS App push (APNs):** configured under **Mobile access → Settings** (alongside Diagnostics and Device) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
 - **Agent Team response deferral:** when DSH exposes the optional `subagents` runtime, ordinary lead responses on Web Push, iOS APNs and Android task notifications/progress wait for teammates to settle within the 30-minute outcome expiry so only the latest lead turn notifies.
-- **General settings grouping:** on mobile pages, plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts). Computer-side defaults (mobile page modules) and APNs live under **Mobile Access → Settings**.
+- **General settings grouping:** on mobile pages, plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts). Computer-side defaults (mobile page modules) and APNs live under **Mobile access → Settings**.
+- **Desktop Settings entry (`0.9.25`+):** on desktop, **Settings → Mobile access** (`settings.section` id `dsh-mobile`) provides **Open Mobile access** to open the panel and a **Show Mobile access at the bottom of the sidebar** toggle. The preference is stored origin-locally in `localStorage` under `dsh-mobile:desktop:hide-footer`; the sidebar footer shortcut is visible by default and auto-restored when `sidebar.settings` or `settings.section` is absent.
 
 ## Other clients and version floors
 
@@ -196,8 +197,8 @@ The phone is not the only front end, and their versions are independent of the p
 | Client | Version | Notes |
 |---|---|---|
 | Android app | minimum **0.2.2** | The gateway publishes it through `GET /mobile-access/metadata` and the diagnostic `versions` check only prints it — the computer cannot observe the installed App version, so the user has to report that |
-| Android app, iroh | **0.7.0+**, full app (**0.8.15+** for `relay` descriptors) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
-| Windows desktop client | own `windows-v*` track, currently 0.1.12 | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (pinned sidecar `0.1.0-alpha.5`, including `--relay-url` from `0.1.0-alpha.3`+ and `phone-sim` stdin `network-change`, without `PeerPath` reporting or relay outage probing) |
+| Android app, iroh | **0.7.0+**, full app (**0.8.15+** for mixed `relay` descriptors; **0.8.19+** for strict `relayPolicy` `custom-only` / `relay-only`) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
+| Windows desktop client | own `windows-v*` track, currently 0.1.12 (**0.1.11+** for strict `relayPolicy`) | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (pinned sidecar `0.1.0-alpha.5`, including `--relay-policy` / `relayPolicy` for `custom-only` / `relay-only` from `0.1.11+`, `--relay-url` from `0.1.0-alpha.3`+, and `phone-sim` stdin `network-change`, without `PeerPath` reporting or relay outage probing) |
 | iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
 | iOS preview app | source preview, no public release track | Native APNs notifications configured via `/api/mobile-access/push/apns` |
 | HarmonyOS preview client | unreleased source preview, no release track | No iroh support |
