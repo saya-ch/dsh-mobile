@@ -76,9 +76,9 @@ Every class keeps a 30-second window per kind, recording the first occurrence im
 
 Remote health probing runs for a running, ready, non-`origin`, non-`iroh` channel with an `origin`, by requesting `<origin>/mobile-access/health` (6 s budget). If a direct attempt fails and a proxy is configured, it retries through the proxy.
 
-**Self-signed FRP exception:** when `frp` is running in `self-signed` ingress mode, diagnostics replaces the standard health probe with a pinned probe to `<origin>/mobile-access/discovery` (5.5 s timeout), pinned to the local ingress CA (`readFrpIngressTrustAnchor`), with no proxy retry (`src/plugin.ts:2415-2435`).
+**Self-signed FRP exception:** when `frp` is running in `self-signed` ingress mode, diagnostics replaces the standard health probe with a pinned probe to `<origin>/mobile-access/discovery` (5.5 s timeout), pinned to the local ingress CA (`readFrpIngressTrustAnchor`), with no proxy retry (`pinnedFrpProbe` in `src/plugin.ts`).
 
-When `frp` reports `errorCode === 'frp_config_verify_failed'`, diagnostics refreshes the component status and refines `facts.controllerCode` to `frp_component_launch_failed` or `frp_component_verify_failed` when the executable inspection fails (`src/diagnostics.ts:728-731`).
+When `frp` reports `errorCode === 'frp_config_verify_failed'`, diagnostics refreshes the component status and refines `facts.controllerCode` to `frp_component_launch_failed` or `frp_component_verify_failed` when the executable inspection fails (`src/diagnostics.ts`).
 
 ### Diagnostic reasons (all 38 `DiagnosticReason` literals)
 

@@ -34,7 +34,7 @@
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
 >
-> **当前正式版本：0.9.25**。固定 `dsh-mobile-iroh@0.1.0-alpha.5` 并新增严格中继策略与重配确认，加固网关 WebSocket 保活／心跳与 CONNECT 探测诊断，并在桌面端提供「设置 → 移动访问」与侧栏快捷入口显隐开关。完整更新记录见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+> **当前正式版本：0.9.25**。固定 `dsh-mobile-iroh@0.1.0-alpha.5` 并新增严格中继策略与重配确认，加固网关 WebSocket 保活／心跳与 CONNECT 探测诊断，并在桌面端提供「设置 → 移动访问」与侧栏快捷入口显隐开关。近期中文更新要点见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)（完整历史见 [CHANGELOG.md](CHANGELOG.md)）。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 
@@ -164,7 +164,7 @@ dsh plugin --profile web add dshmarket
 
 </details>
 
-`setup` 会自动选择并记住当前局域网，候选覆盖 RFC1918 与 `100.64.0.0/10`；切换 Wi-Fi、热点或 IP 后通常自动恢复。仅在自动选择失败时使用 `--address 192.168.x.x` 指定实际地址。设置、证书、设备和自定义文件保存在 `$DSH_HOME/mobile-access/`。
+`setup` 会自动选择并记住当前局域网，候选覆盖 RFC1918 与 `100.64.0.0/10`；网关会跟随地址变化，但手机仅在同一 Origin 下自动续期，地址、证书或监听变化后需通过 **更换网络** 重新配对（局域网运行时），或将在下次开启局域网访问时生效。仅在自动选择失败时使用 `--address 192.168.x.x` 指定实际地址。设置、证书、设备和自定义文件保存在 `$DSH_HOME/mobile-access/`。
 
 ### 安装 Android App
 
@@ -195,7 +195,7 @@ Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB
 
 Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)是一个 WebView2 外壳，通过与 Android 相同的插件认证 HTTPS 页面连接电脑。
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)**· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe)** · [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.12/dsh-mobile-windows-v0.1.12-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导选择安装位置（默认 `%LocalAppData%\Programs\DshMobile`，**不需要管理员权限**），完成后从开始菜单启动。卸载时默认保留 `data\`，已配对电脑和设置不会丢。不需要另外安装 .NET。仅支持 Windows 10 1809+ / Windows 11 的 x64 电脑。
 
@@ -568,8 +568,8 @@ macOS 上局域网、Tailscale Funnel、cpolar、cloudflared、自建 FRP、自�
 
 | DSH Mobile 插件 | 已验证的 DeepSeek Harness 版本与范围 |
 | --- | --- |
-| `0.9.3` | 插件界面与诊断文案扩展到八种语言（在原有中、英、意之外新增日、韩、西、法、德），Web Push 通知与诊断面板的数字和日期格式跟随所选语言；发布门禁补齐占位符与复数校验，并按目录枚举全部 Android 语言。Android App 为 0.8.4 |
-| `0.9.2` | 侧边栏「移动访问」图标墨迹与同排入口等宽；窄屏阈值对齐 DSH 的 768px 抽屉断点；随包 skill 与各篇文档按源码逐条核对并修正；国内 AtomGit 镜像同步发布页与安装包。Android App 为 0.8.5 |
+| `0.9.3` | 插件界面与诊断文案扩展到八种语言（在原有中、英、意之外新增日、韩、西、法、德），Web Push 通知与诊断面板的数字和日期格式跟随所选语言；发布门禁补齐占位符与复数校验，并按目录枚举全部 Android 语言。Android App 为 0.8.5 |
+| `0.9.2` | 侧边栏「移动访问」图标墨迹与同排入口等宽；窄屏阈值对齐 DSH 的 768px 抽屉断点；随包 skill 与各篇文档按源码逐条核对并修正；国内 AtomGit 镜像同步发布页与安装包。Android App 为 0.8.4 |
 | `0.9.1` | 侧边栏跟随移动端字号设置（此前只影响输入框）；新增可选组件「移动访问 skill」，向 agent 提供各通道的配置接口与排障知识；随插件提供的组件在插件列表显示可读名称。 |
 | `0.9.0` | macOS 补齐 cpolar、iroh 与 Tailscale Funnel（均为双架构）；Funnel 组件改为按平台安装，插件解包体积 74.6 MB → 9.2 MB；iroh 组件升级到 0.1.0-alpha.2。Android App 为 0.8.3 |
 | `0.8.16` | 宽屏下会话列恢复全宽，左右侧栏均可拖拽调宽，侧栏打开不再顿挫（#465）；opaque-path WebView 上文件预览恢复（#415）。Android App 为 0.8.3 |

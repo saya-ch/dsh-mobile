@@ -47,7 +47,7 @@ Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务�
 
 ### 自建中继严格策略（组件 0.1.0-alpha.5）
 
-插件现已发布并固定 `dsh-mobile-iroh 0.1.0-alpha.5`；若本机仍为更早版本（`< 0.1.0-alpha.5`），面板会提示 **更新官方组件**。以下策略需要支持 `--relay-policy` 的 `0.1.0-alpha.5` Host/Windows sidecar，以及支持相同策略的匹配 Android 原生库 / Windows 客户端；**两端必须支持并使用相同策略**。仅升级插件或一端组件不够，旧组件会被拒绝（`iroh_relay_sidecar_required`），不会静默回退混合模式。
+插件现已发布并固定 `dsh-mobile-iroh 0.1.0-alpha.5`；若本机仍为更早版本（`< 0.1.0-alpha.5`），面板会提示 **更新官方组件**。以下策略需要插件 `0.9.25+`、支持 `--relay-policy` 的 `0.1.0-alpha.5+` Host/Windows sidecar，以及支持相同策略的 `Android 0.8.19+` 原生库 / `Windows 0.1.11+` 客户端；**两端必须支持并使用相同策略**。仅升级插件或一端组件不够，旧组件会被拒绝（`iroh_relay_sidecar_required`），不会静默回退混合模式。
 
 策略只用于 **自定义 URL**。**旧配置未保存 `policy` 时仍按 `mixed` 工作**，默认 n0 与香港模式保持原有行为；支持策略选择的面板中，**新切换到自定义 URL 时预选 `custom-only`**，可显式改为 `mixed`，不应把这一预选当作已保存旧配置的迁移：
 
@@ -78,8 +78,8 @@ Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务�
 ### 已配对设备的中继同步、断线恢复与仅打洞回退（n0）
 
 - **已配对客户端同步中继列表**。Android 与 Windows 在调用 `native-pair`、`native-renew`、`native-probe` 时发送 `X-DSH-Mobile-Iroh-Relay: 1` 和 `X-DSH-Mobile-Iroh-Relay-Policy: 1`，同时保留 `X-DSH-Mobile-Capabilities: installation-id`。iroh 网关在认证成功后返回 `irohRelay` 与 `irohRelayPolicy`，也接受 `X-DSH-Mobile-Iroh-Relay: 2` 来请求这两个字段。只发送第一个请求头时，仅返回中继列表。空列表表示默认 n0。混合模式客户端接受 `mixed` 或旧网关省略的策略字段。严格模式客户端要求策略完全匹配。混合模式下使用 `0.1.0-alpha.3` 即可同步 URL。切换策略需要重新配对。
-- **当前源码中的 Windows 断线恢复**。会话中 iroh 暂时断线时，客户端按 `1s / 3s / 6s / 12s / 20s` 的间隔重试。用户取消、撤权或凭据终态错误会终止重试。系统唤醒、网络地址或可用性变化时，客户端检查连接。网络事件防抖为 2 秒，连续事件最多等待 5 秒。`native-probe` 超时为 10 秒。使用 `0.1.0-alpha.5` 或更高版本时，Windows 还可通过 stdin 向 `phone-sim` 发送 `network-change`。
-- **当前源码中的 Android 断线恢复**。QUIC 原地恢复最多在 12 秒内尝试两次。收到终态拒绝时立即停止。
+- **Windows 断线恢复（Windows 0.1.11+）**。会话中 iroh 暂时断线时，客户端按 `1s / 3s / 6s / 12s / 20s` 的间隔重试。用户取消、撤权或凭据终态错误会终止重试。系统唤醒、网络地址或可用性变化时，客户端检查连接。网络事件防抖为 2 秒，连续事件最多等待 5 秒。`native-probe` 超时为 10 秒。使用 `0.1.0-alpha.5+` sidecar 时，Windows 还可通过 stdin 向 `phone-sim` 发送 `network-change`。
+- **Android 断线恢复（Android 0.8.19+）**。QUIC 原地恢复最多在 12 秒内尝试两次。收到终态拒绝时立即停止。
 - **Rust sidecar 跨平台唤醒检测、原地 `network-change` 与撤权识别（已包含于已发布的 `0.1.0-alpha.5` sidecar，合并了未单独发布的 `0.1.0-alpha.4`）**：`native/iroh-host` 新增基于 `SystemTime` / `Instant` 跳变对比的 `sleep_watch`（覆盖 Linux/macOS 挂起期间单调时钟冻结场景）、`host` 与 `phone-sim` 的 `{"version":1,"type":"network-change"}` stdin 命令，以及 `phone-sim` 对宿主撤权关闭码（`1`, `revoked`）的显式报错。
 - **DSH Mobile 中继（香港）仅打洞、超时回退 n0（已包含于已发布的 `0.1.0-alpha.5`；本地排空正例已验证，公网/真机/企业 VPN 待验证）**：在 `mode: 'official'` 且 sidecar 版本 `>= 0.1.0-alpha.4`（含当前固定 `0.1.0-alpha.5`）时，插件会额外传 `--relay-fallback-n0`。新版宿主与客户端在首轮 TLS 握手通过 `ConnectOptions::with_additional_alpns` 零额外 RTT 协商 `dsh-mobile-iroh/1`（旧客户端/旧宿主自动回落 `dsh-mobile-iroh/0` 且永不收到迁移消息）。若经香港中继连接超过 10 秒仍未升级为直连，宿主会按需懒启动纯 n0 端点（同 `SecretKey`、不发布 Pkarr 记录）并通过控制流发送 `Wire::RelayMigrate`；客户端原地新建纯 n0 连接并切换活跃会话，保持本机回环监听不断开。`0.1.0-alpha.5` 通过专用 `dsh-mobile-iroh/1-drain` ALPN 标记迁移连接：新流转到新连接，旧连接上已开始的流自然排空，而非立即强制关闭；普通重连仍替换旧会话。本地回退正例已验证迁移时旧下载与 WebSocket 不断，支持这一排空行为；公网香港迁移、真机 Wi-Fi↔5G 切换及企业 VPN 抓包仍待验证，不能据此承诺所有实网环境无缝。若 n0 不可达则保留原连接；**`custom` 自定义中继模式保持原有同池竞速行为，不会自动回退 n0。** 对仍使用 `0.1.0-alpha.3` 或更早 sidecar，或 `0.8.15` 或更早 App 的流量，仍建议在香港中继服务端配置 `client_rx` 带宽限速。
 
@@ -109,7 +109,7 @@ iroh 身份和证书必须存放在仅当前用户或受信系统账户可写的
 | `iroh_relay_invalid` | 中继地址格式不合法（仅允许 https 域名，不接受 IP 字面量、最多 8 个）。这是**启动期**的配置错误：sidecar 不会用这份列表启动，检查 URL 后重连 |
 | `iroh_relay_unreachable` | 混合策略下运行期的**降级提示，不是通道失败**（严格模式没有 n0 兜底，须结合实际路径判断连接是否可用）：主机侧探测到**全部**已配置中继持续不可达（约 10 秒的持续窗口；同一次故障只提示一次）。中继恢复后 sidecar 会发一次 `relay-recovered` 恢复事件，面板上的提示随之消失；通道重连或重启同样会清除它，之后再故障还能再提示。已配置中继与 n0 中继同池竞速，所以通道通常仍然可用，sidecar 也不会因此停止。提示里只有中继域名与失败原因（DNS 失败 / 连接被拒 / 超时 / 认证被拒），没有凭据或完整 URL；按提示修复中继或改回「默认（iroh / n0）」后重连 |
 | `iroh_relay_repair_required` | 旧配置或目标配置严格且改变策略或移除旧节点时缺少明确重配确认；先保留旧节点添加新节点并让在线设备认证同步，再确认断开与 App 重新配对后保存 |
-| `iroh_relay_sidecar_required` | 选择了 DSH Mobile 或自定义中继，但当前已安装的 sidecar 版本不支持 `--relay-url`（需 `0.1.0-alpha.3` 及以上），或选择了严格策略但当前组件低于 `0.1.0-alpha.5`（不支持 `--relay-policy`）；点击面板上的 **更新官方组件**（主区块或中继提示下方内联按钮）更新至已发布的 `0.1.0-alpha.5`，或改回「默认（iroh / n0）」。严格策略还要求匹配的 Android / Windows 客户端且两端使用同一策略 |
+| `iroh_relay_sidecar_required` | 选择了 DSH Mobile 或自定义中继，但当前已安装的 sidecar 版本不支持 `--relay-url`（需 `0.1.0-alpha.3` 及以上），或选择了严格策略但当前组件低于 `0.1.0-alpha.5`（不支持 `--relay-policy`）；点击面板上的 **更新官方组件**（主区块或中继提示下方内联按钮）更新至已发布的 `0.1.0-alpha.5`，或改回「默认（iroh / n0）」。严格策略还要求 `plugin 0.9.25+`、`sidecar 0.1.0-alpha.5+`、`Android 0.8.19+` / `Windows 0.1.11+` 客户端且两端使用同一策略 |
 | 通道 `ready` 但手机连不上 | 检查 App 是否为完整版、设备是否支持打包的 ABI，以及描述符是否有效；电脑就绪不等于手机已连通，连接中继服务也不等于数据一定经过中继 |
 
 ## 通道就绪但移动定制加载失败

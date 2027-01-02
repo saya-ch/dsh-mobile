@@ -18,7 +18,7 @@ never enter the record, so the payload is safe on a lock screen or a widget.
 | --- | --- |
 | Retained Sessions | 32 (settled ones evicted first) |
 | Settled retention | 30 minutes |
-| Title | 80 Unicode code points, control characters folded |
+| Title | 80 Unicode code points, control characters folded; whole-value drop via `boundedSensitiveText` ([`src/sensitive-text.ts`](../src/sensitive-text.ts)) when matching sensitive patterns (URLs, paths, JWTs, API keys/tokens, private-key headers, or secret prose) |
 | Tool name | `[A-Za-z0-9_.:-]`, at most 64 characters; anything else is dropped |
 | Fan-out coalescing | 500 ms trailing window |
 
@@ -72,7 +72,7 @@ GET /mobile-access/background-events
 
 | Event | When | Data |
 | --- | --- | --- |
-| `task-progress-snapshot` | once on connect when a snapshot exists | the current snapshot (same schema as above) |
+| `task-progress-snapshot` | once on connect (production LAN/Remote gateways always wire `setTaskProgressSource` and emit `tasks: []` if none exist yet) | the current snapshot (same schema as above) |
 | `task-progress` | on every coalesced change | the full snapshot (not a delta) |
 | `task-notify` | unchanged | completed root turn |
 | `device-revoked` | unchanged | this device was revoked |
@@ -88,9 +88,9 @@ unknown event names, so the stream stays backward compatible.
 | `turn/start` | `running`, `thinking`, new `startedAt` |
 | `step/start` | `running`, keeps the current activity |
 | `assistant/message` | `thinking` (does not clear `waiting`) |
-| `tool/call` | `tool` + tool name; a user-question tool becomes `waiting` |
+| `tool/call` | `tool` + tool name; a waiting tool in `DEFAULT_WAITING_TOOLS` (`ask_user_question`, `askuserquestion`, `ask_user`, `ask_question`, `question`, `exit_plan_mode`) becomes `waiting` |
 | `tool/result` | back to `thinking`, clears the tool |
-| `turn/end` | `completed` / `failed` / `cancelled` / `idle` from the reason kind (including DSH's `max-tokens` and `forked`) |
+| `turn/end` | `completed` / `failed` / `cancelled` / `idle` from the reason kind (`stateForTurnEnd`, including `max-tokens` / `blocked` → `failed` and `forked` / `rejected` → `cancelled`) |
 | anything else | only `updatedAt` advances |
 
 A closed turn stays closed: late events of the same turn cannot revive activity
@@ -107,3 +107,8 @@ stays `running` until teammates finish (and falls back to `idle` if the
   intentionally unavailable.
 - The snapshot is a full replacement, so a consumer should render the latest
   one rather than merge.
+- Consumer differences: Android `0.8.20` records `task-progress-snapshot` (on
+  both background and foreground SSE streams) and `GET /mobile-access/tasks`
+  responses in `replay_history` so retained settled tasks do not re-alert;
+  Windows `BackgroundEventWatcher` consumes `task-notify` and `device-revoked`
+  only.

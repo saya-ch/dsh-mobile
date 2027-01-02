@@ -13,7 +13,9 @@ This document describes the Windows client internals for maintainers and follow-
 | `App.xaml(.cs)` | Application startup, system light/dark following, and the `DSH_MOBILE_THEME=light\|dark` override |
 | `MainWindow.xaml(.cs)` | WPF shell: connect page + browser page, connect/reconnect orchestration, WebView2 boundary policy, and the native TLS pin check (`VerifyPinnedOriginAsync`) |
 | `MainWindow.Devices.cs` / `MainWindow.DevicePage.cs` | The device list page's two partial classes: card rendering, reachability wiring, ordering menu and delete with a five-second undo (`Devices`), plus the brand mark, the empty state's three pairing entry points and the pairing panel's method tabs (`DevicePage`); the settings page lives in `MainWindow.xaml(.cs)` |
-| `AppSettings.cs` | `data/settings.json`: icon, start behaviour, theme, task-completion notices, last connected computer; a missing or damaged file falls back to defaults instead of failing |
+| `MainWindow.Language.cs` | Settings language picker wiring: saves `_settings.Language`, calls `InterfaceLanguages.Apply`, and rebuilds `MainWindow` in place preserving position and size |
+| `InterfaceLanguages.cs` | Shipped interface language list (`All`) plus validation, resolution and application of the stored preference to `CultureInfo` |
+| `AppSettings.cs` | `data/settings.json`: icon, start behaviour, theme, interface language (`Language`), task-completion notices, crash reporting (`CrashReportingEnabled`), last connected computer; a missing or damaged file falls back to defaults instead of failing |
 | `AppIcons.cs` | The ten launcher artworks the Android app ships (four mascot poses, six whale skins), shared by the titlebar and the tray; previews use the largest frame in the file |
 | `StartupBehavior.cs` | Decides between the device list and "reconnect the last computer" on launch; a record whose credential expired or cannot be read is never auto-connected |
 | `DeviceOrder.cs` | Display order (`SortOrder`) and the move-up / move-to-top actions, mirroring Android `PairedDeviceOrderPolicy` |
@@ -33,7 +35,9 @@ This document describes the Windows client internals for maintainers and follow-
 | `PairingDescriptor.cs` | Parses the iroh pairing JSON descriptor (EndpointId / Hostname / Origin / LocalPort / InstanceId / CA) |
 | `GatewayAuth.cs` | Second authorization layer over the TLS carrier: `native-pair` / `native-renew`, plus the `/mobile-access/ca.cer` bootstrap |
 | `CertificatePolicy.cs` | Pairing-CA pinning, leaf certificate validation, CA fingerprint anchoring |
-| `IrohCarrier.cs` | Runs the pinned `phone-sim` sidecar process; re-verifies the binary pin before launch |
+| `IrohCarrier.cs` | Runs the pinned `phone-sim` sidecar process; re-verifies the binary pin before launch, and supports `--relay-url`, `--relay-policy` and stdin `network-change` |
+| `IrohNetworkRecoveryState.cs` | Dispatcher-owned iroh recovery fences: debounce, probe generations, single active retry budget and terminal auth blocking |
+| `IrohRecoveryPolicy.cs` | Pure iroh recovery policy: connect and auto-reconnect backoff, transient failure classification, auto-reconnect gating and terminal auth detection |
 | `SidecarProvisioner.cs` | Acquires and verifies the official sidecar by pinned URL, byte count and SHA-256; the binary is not distributed in this repository |
 | `DeviceStore.cs` | Atomic device-record I/O, DPAPI encryption, and per-load validation; `AdoptNewOrigin` follows a moved gateway (same instanceId only) |
 | `LanDiscovery.cs` | LAN discovery: UDP announcement validation, manual address normalization, single `GET /mobile-access/discovery` probes, subnet scans. Discovery now serves the LAN and the legacy-gateway fallback only, not the reachability verdict for a paired computer |
@@ -54,8 +58,9 @@ This document describes the Windows client internals for maintainers and follow-
 client ──SslStream──▶ 127.0.0.1:<LocalPort> ──sidecar──▶ QUIC(ALPN dsh-mobile-iroh/0) ──▶ remote Gateway
 ```
 
-- Sidecar arguments: `phone-sim --data-dir <dir> --peer <EndpointId> --name … --proxy-listen 127.0.0.1:<LocalPort>`; first-time pairing appends `--code <pairingCode>`.
+- Sidecar arguments: `phone-sim --data-dir <dir> --peer <EndpointId> --name … --proxy-listen 127.0.0.1:<LocalPort>`; first-time pairing appends `--code <pairingCode>`; saved custom/official relays are passed via `--relay-url <origin>` (requires sidecar `0.1.0-alpha.3+`), and strict relay policies via `--relay-policy <custom-only|relay-only>` (requires sidecar `0.1.0-alpha.5+`).
 - Wire: with a code the sidecar sends `Pair`; without one it sends `Hello` (reconnect for an already-paired device without a pairing window).
+- On sidecar `0.1.0-alpha.5+`, stdin `{"version":1,"type":"network-change"}` triggers in-place network recovery without restarting the process.
 - The sidecar uses `presets::N0` (discovery + relay); the loopback listener forwards **raw TLS bytes**, and TLS still terminates at the remote Gateway.
 - The client connects to `127.0.0.1:<LocalPort>`, uses the remote `Hostname` as SNI, and validates the leaf against the pinned CA.
 - **The sidecar is not committed**: the authoritative pin is `IROH_COMPONENT_RELEASES['win32-x64']` in `src/iroh-component.ts`; `SidecarProvisioner` hardcodes the same values and `sidecar/manifest.json` mirrors them, and `scripts/check-windows-sidecar-pin.mjs` machine-checks all three in `windows-client.yml` (update all three when the upstream pin moves). On first use `SidecarProvisioner` downloads from the pinned URL, verifies byte count + SHA-256, or reuses the copy installed by the DSH Mobile plugin (checking rooted `DSH_HOME` first, falling back to `~/.dsh\mobile-access\components\iroh\`). A corrupt cache is deleted and re-fetched, and `IrohCarrier.StartAsync` re-verifies before every process start, refusing to launch on a hash mismatch. License texts live under `sidecar/` in the repository; `dotnet publish` does not copy them, and the release workflow copies them into the package's `licenses/`.
@@ -116,12 +121,13 @@ falls back to Chinese, so a partial translation is safe.
 XAML binds through `{x:Static res:Strings.Key}`, so a wrong key fails the build. The cost is
 that `x:Static` evaluates once when the element loads: switching language at runtime means
 rebuilding the window, which this client already does for the device list. Adding a language
-means adding one `Strings.<culture>.resx`; no code changes.
+requires adding `Strings.<culture>.resx` **and** registering it in `InterfaceLanguages.All`
+(`InterfaceLanguages.cs`), plus updating `LocalizationTests.cs`.
 
 ## Persistence and portability
 
-- `Root = AppContext.BaseDirectory`; `data/` holds `devices.json`, `settings.json`, `client.log` (rotated to `client.log.1` at 2 MB) and the WebView2 user-data folder `data/webview2/`.
-- `settings.json` carries the icon, start behaviour, theme, task-completion notice switch and the last connected computer. It is shell preference, not trust data: a damaged or missing file simply falls back to the defaults.
+- `Root = AppContext.BaseDirectory`; runtime data defaults to `<install>\data\`, and when the install directory is unwritable `AppDataPaths` falls back to `%LOCALAPPDATA%\DshMobile\data` (copying any existing `settings.json` / `devices.json` across). The active data folder holds `devices.json`, `settings.json`, `client.log` (rotated to `client.log.1` at 2 MB) and the WebView2 user-data folder `webview2/`.
+- `settings.json` carries the icon (`Icon`), start behaviour (`StartPage`), theme (`Theme`), interface language (`Language`), task-completion notice switch (`BackgroundNotifications`), crash reporting switch (`CrashReportingEnabled`) and the last connected computer (`LastDeviceEndpointId`). It is shell preference, not trust data: a damaged or missing file simply falls back to the defaults.
 - iroh identity is forced by the sidecar into `%USERPROFILE%\.dsh-mobile-win\iroh` (its private-directory ACL check rejects drive roots).
 - The sidecar cache lives under `data/components/iroh/<version>/`; a corrupt or mismatched cache is deleted and re-fetched, and an unverified binary is never launched.
 - `deviceToken` is encrypted with DPAPI(CurrentUser) and does not work across users or machines; one-time `irohCode` / `gatewayToken` values are never persisted.
@@ -130,6 +136,6 @@ means adding one `Strings.<culture>.resx`; no code changes.
 
 - Prerequisites: .NET 8 SDK (x64) + WebView2 Evergreen; building and running are only supported on Windows x64 (see "Requirements" in the README).
 - Commands: `dotnet restore` / `dotnet build -c Release` / `dotnet test ../DshMobile.Win.Tests/DshMobile.Win.Tests.csproj -c Release`.
-- CI: `.github/workflows/windows-client.yml` runs the same restore/build/test steps on `windows-latest` (it restores the test project, then builds the main project with `--no-restore` and runs the tests); it does not produce a release package and does not exercise WebView2 or real hardware. Only `.github/workflows/windows-release.yml` produces packages, when a `windows-v<version>` tag is pushed (self-contained win-x64 folder → zip and installer + SHA-256 → GitHub Releases; marked prerelease only when the version contains `-`).
+- CI: `.github/workflows/windows-client.yml` runs on `windows-latest`: it checks `scripts/check-windows-sidecar-pin.mjs` and `scripts/check-windows-release-version.mjs`, restores both `DshMobile.Win.csproj -r win-x64` and `DshMobile.Win.Tests.csproj`, builds and runs unit tests with `--no-restore`, and performs a `dotnet publish` dry run plus package checks (`DshMobile.Win.exe`, `icons/app.ico`, 10 icons, no `.pdb` debug symbols); it does not produce a release package and does not exercise WebView2 or real hardware. Only `.github/workflows/windows-release.yml` produces packages, when a `windows-v<version>` tag is pushed (self-contained win-x64 folder → zip and installer + SHA-256 → GitHub Releases; marked prerelease only when the version contains `-`).
 - Unit tests: `DshMobile.Win.Tests/` covers `UrlPairing`, `PairingDescriptor`, `PairingTrustPolicy` (including the dsh2 hard failure and dsh1 fallback on 404), `CertificatePolicy` (`ValidateFetchedCa`, DNS/wildcard/IP SAN, the pinned-origin gate), `DeviceStore.Validate` (including `AdoptNewOrigin` and ordering), `DeviceOrder`, `DeviceStatus`/`DeviceReachability`, `StartupBehavior`, `ClientLog` rotation, `PortableData`, `ConnectionDiagnosis`, `UpdateCheck` (including installer/checksum asset selection), `UpdateInstaller` (digest parsing and comparison, interrupted/stalled/cancelled transfers, no installer launch when the digest does not match), `WebView2Availability`, `SidecarProvisioner.Verify`, `LanDiscovery` (announcement validation, manual normalization, subnet derivation, UDP listen), `SseParser`, and `WebViewPolicy` (same-origin decisions). Case counts and results come from an actual `dotnet test` run; this document does not record one-off local results.
 - Acceptance: iroh, LAN, remote channels and the five WebView2 policies have not completed maintainer acceptance on real hardware yet; they need a Windows machine and the acceptance checklist.

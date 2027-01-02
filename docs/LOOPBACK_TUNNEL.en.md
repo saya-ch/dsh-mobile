@@ -46,18 +46,18 @@ Phone app / phone browser
 
 What the plugin changes: the gateway server certificate gains `127.0.0.1` and `::1` SANs, and the gateway also accepts the exact origins `https://127.0.0.1:<tunnel port>` and `https://[::1]:<tunnel port>`. Nothing else changes.
 
-## Required: both ends must agree on the port
+## Required: match the right ports on each end
 
-> **Which port to use**: by default the visitor's `bindPort` on the phone is the **DSH Mobile gateway listener port on the computer** (default `3443`), and the computer-side frpc `localPort` uses the same port. If you want the visitor on a different port, such as `6000`, put that port in the panel's **Tunnel port** field and press **Apply port**: the gateway then accepts the loopback origin at that port without changing its own listener, and without cycling the switch. Both ends always agree on `bindPort` and `localPort`. **The separate Tunnel port field arrived in plugin 0.8.13**; 0.8.12 has only the switch, so the port must match the gateway listener.
+> **Which port to use**: the **computer-side `frpc` `localPort` must always match the DSH Mobile gateway listener port (`listenPort`, default `3443`)** — it connects directly to the local gateway and does not change with **Tunnel port**. The **phone-side visitor `bindPort` must match the panel's Tunnel port** (default = gateway `listenPort`, `3443`). If you want the visitor on a different port, such as `6000`, set the phone's `bindPort = 6000` and the panel's **Tunnel port = `6000`**, then press **Apply port** — **leave the computer-side `localPort = 3443`**. Changing **Tunnel port** marks a restart as required, so **rebind the LAN or restart DSH** for the new tunnel port to take effect (you do not need to cycle the switch off and on). **The separate Tunnel port field arrived in plugin 0.8.13**; 0.8.12 has only the switch, so both ports must match the gateway listener.
 >
-> The gateway accepts an **exact** `Host`/`Origin`: by default `127.0.0.1:<listener port>` and `[::1]:<listener port>`, or the tunnel port once one is set. So both ends' `bindPort` and `localPort` must match each other and the panel setting; when they disagree the tunnel may report itself established while the gateway answers 403. This is deliberate: only the one loopback port you declared is accepted, never any port.
+> The gateway accepts an **exact** `Host`/`Origin`: by default `127.0.0.1:<listener port>` and `[::1]:<listener port>`, or the tunnel port once saved and applied via LAN rebind or DSH restart. So the **computer-side `localPort` must match the gateway listener port** and the **phone-side `bindPort` must match the panel's Tunnel port**. When `bindPort` and the active **Tunnel port** disagree, the tunnel may report itself established while the gateway answers 403; when `localPort` does not match the gateway listener port, `frpc` cannot reach the gateway at all. This is deliberate: only the one loopback port you declared is accepted, never any port.
 
 ## Prerequisites
 
 - **Mobile Access → Local network** on the computer is managed by DSH Mobile and already configured. The switch is available only for that kind of setup; it cannot be saved when the configuration cannot be read or is unsupported, and the panel then shows "Available only with managed LAN setup."
 - Your own frps is running and both the phone and the computer can reach its control port.
 - frp 0.52.0 or later with TOML configuration is recommended; legacy INI still runs but is deprecated upstream.
-- Termux (or another environment that can run frpc) is installed on the phone, and local port `3443` is free.
+- Termux (or another environment that can run frpc) is installed on the phone, and local port `3443` (or your custom tunnel port) is free.
 - This route needs no inbound port on the computer; only the frps control port on your VPS must be reachable.
 
 ## Computer: frps and the stcp proxy
@@ -87,7 +87,7 @@ localPort = 3443
 ```
 
 - `localIP` is the **LAN address the gateway actually listens on** (for example `192.168.1.20` as shown in the Local network panel). The gateway binds to the LAN address and its source-network check only accepts that LAN subnet (plus any extra trusted networks you added), so do **not** use `127.0.0.1`.
-- `localPort` is the gateway listener port (default `3443`).
+- `localPort` must always match the gateway listener port (default `3443`), even if you customize **Tunnel port** in the panel.
 - `secretKey` is the stcp `sk` and must match on both ends; do not reuse the frps token for it.
 - Check the file with `frpc verify -c frpc.toml` before starting.
 
@@ -120,7 +120,7 @@ bindPort = 3443
 
 - `serverName` must equal the computer-side `[[proxies]]` `name`.
 - `bindAddr = "127.0.0.1"` listens on the phone's loopback only, so other devices on the same Wi-Fi cannot reach it.
-- `bindPort` and the computer-side `localPort` must be the same value; the gateway listener port is the default. For another port, enter the same value in the panel's **Tunnel port** field.
+- `bindPort` must match the panel's **Tunnel port**; the gateway listener port (`3443`) is the default. For another port, enter the same value in the panel's **Tunnel port** field and rebind the LAN or restart DSH, while leaving the computer-side `localPort` at the gateway listener port.
 
 Start the visitor:
 
@@ -189,12 +189,12 @@ openssl s_client -connect 127.0.0.1:3443 </dev/null 2>/dev/null | openssl x509 -
 
 | Symptom | Cause and fix |
 | --- | --- |
-| The tunnel is up but pages return 403 `forbidden` | The phone's `bindPort`, the computer-side `localPort` and the panel's **Tunnel port** disagree, so the `Host` is not the declared loopback authority. Make all three the same value. |
+| The tunnel is up but pages return 403 `forbidden` | The phone's `bindPort` and the panel's active **Tunnel port** disagree, so the `Host` is not the declared loopback authority. Make the phone's `bindPort` and the panel's **Tunnel port** the same value, then rebind the LAN or restart DSH (leave the computer-side `localPort` at the gateway listener port). |
 | 403 `source_network_untrusted` | The computer-side `localIP` points outside the allowed network (for example `127.0.0.1`). Use the LAN address the gateway listens on |
 | A certificate error when opening `https://127.0.0.1:3443` | The switch has not been applied by a rebind, or the certificate has not been re-issued. Rebind the LAN and try again; never disable certificate validation in the browser or app |
-| `curl` cannot connect to `127.0.0.1:3443` | frpc is not running on the phone, `serverName`/`sk`/token mismatch, or the frps control port is unreachable |
+| `curl` cannot connect to `127.0.0.1:<port>` | frpc is not running on the phone, `serverName`/`sk`/token mismatch, or the frps control port is unreachable |
 | The computer is missing from the app's LAN discovery list | This route does not use LAN broadcast discovery. Pair with the link from **Copy loopback pairing link**. The QR code encodes the LAN address only and does not apply here |
-| The phone reports port 3443 is in use | Another program on the phone holds the port. Pick a free port in the panel's **Tunnel port** field and set both frpc ends (`bindPort` / `localPort`) to the same value; releasing the original port is not required. |
+| The phone reports a port is in use | Another program on the phone holds the port. Pick a free port in the panel's **Tunnel port** field, set only the phone-side frpc `bindPort` to the same value, and rebind the LAN or restart DSH; leave the computer-side `localPort` at the gateway listener port. Releasing the original port is not required. |
 
 ## Relation to other channels
 

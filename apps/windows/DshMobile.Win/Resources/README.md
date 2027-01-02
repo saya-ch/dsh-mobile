@@ -32,17 +32,22 @@ The choice is `{x:Static}` everywhere, deliberately:
 * it keeps the XAML readable: the key names the string's role, not its text.
 
 **Limitation:** `{x:Static}` is evaluated once, when the element is loaded. Changing
-`CultureInfo.CurrentUICulture` at runtime does *not* repaint an existing window. A future
-language switch needs one of:
+`CultureInfo.CurrentUICulture` at runtime does *not* repaint an existing window. The shipped
+language switch in `InterfaceLanguages.cs` and `MainWindow.Language.cs` uses option (1) below:
+it saves `_settings.Language`, calls `InterfaceLanguages.Apply(item.Culture)`, and reopens
+`MainWindow` in place (preserving window bounds, state, and the active Settings page). The two
+approaches considered were:
 
 1. rebuild the windows after setting the culture (`new MainWindow()` / dialog reopen), which is
-   enough for this client because both windows are cheap and the device list is rebuilt on every
-   change anyway, or
+   what the shipped client does because both windows are cheap and the device list is rebuilt on
+   every change anyway, or
 2. move the strings to `DynamicResource` entries (a `ResourceDictionary` per culture) or to
    view-model properties with change notification.
 
 `Manager.GetString(..., CultureInfo.CurrentUICulture)` already falls back to the neutral Chinese
-set for every culture without a satellite assembly, so nothing else has to change for (1).
+set for every culture without a satellite assembly. Adding a new language requires both adding
+`Strings.<culture>.resx` and registering it in `InterfaceLanguages.All` (plus updating
+`LocalizationTests.cs`).
 
 ## Adding a key
 

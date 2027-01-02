@@ -69,6 +69,10 @@ rule comes from the Documentation section of
 Use the relative form for links that are not counterparts: other documents, assets,
 scripts and source files.
 
+**Exception** — `README.md` and `README.en.md` retain relative counterpart links
+(`README.en.md` / `README.md`) at their top banner because GitHub renders them at the
+repository root where `/en/guide/` does not exist.
+
 Flag a change that rewrites a counterpart link from the route form into the relative
 `.md` form, and flag a newly added counterpart link written in the relative form.
 
@@ -165,3 +169,15 @@ address and its routes, and the operator-run relay address — are public conten
 change that adds or keeps such an address is correct and must not be flagged. The
 authentication-protected web console address is not a public link and must not be
 written as an outward link.
+
+## 7. Documentation accuracy and bilingual parity
+
+Flag:
+
+- **Stale behavioral claims, version floors, or future wording** — statements, version
+  floors, or `"unreleased"` / `"future"` wording that contradict the current tree or
+  already-shipped code.
+- **Brittle hardcoded source line numbers** — line-number citations in user-facing or
+  bundled-skill documentation; prefer symbol, route, or config names.
+- **Bilingual parity gaps** — diffs touching one language that omit safety/re-pairing
+  warnings or quoting rules present in the paired language.

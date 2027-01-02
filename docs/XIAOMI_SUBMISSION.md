@@ -46,8 +46,12 @@ ten seconds to publish a newly started service record. A task that settles earli
 may produce only a completion alert. Check the task widget/progress state; the
 `task-notify` event and the `task-progress` snapshot are different delivery paths.
 While the background service runs, its one notification (ID 7100) carries the
-Live Update; without the service, the standalone task record is ID 7101. A
-service connection notice with no active task is intentionally ordinary.
+Live Update; without the service, the standalone task record is ID 7101. While
+an App session is resident (island enabled, not dismissed, and non-iroh), ID 7100
+stays promoted as the resident zero-count island (`▶0   ✓0`) even with zero active
+tasks. It falls back to the ordinary quiet service notification (`VISIBILITY_SECRET`)
+only after the App session ends (or when the island is disabled, dismissed, an
+iroh device is selected, or the cached snapshot belongs to a different device).
 
 Compare notification permission, `hasPromotableCharacteristics()`,
 `canPostPromotedNotifications()` and the posted `FLAG_PROMOTED_ONGOING` separately.
@@ -69,9 +73,10 @@ preview or the `ALWAYS` default would change the trigger, not prove that an
 actual task notification was promoted.
 
 Keep critical capsule text separate from detailed notification content. Android may
-show only the icon when a long label cannot fit. Both publishers use compact
-localized running/waiting labels (with a bounded count); the service uses a short
-disconnected label while retaining counts and connection detail in the full body.
+show only the icon when a long label cannot fit. `TaskProgressLiveUpdate.criticalText()`
+uses geometric glyph counts (`▶ / ? / ✕ / ✓`, capped at `9+`), not localized
+running/waiting labels, and ignores `connected`; disconnected status is placed in
+the expanded notification detail body instead.
 The registered-service regression exercises the real LOW channel, verifies both
 foreground-service and promoted flags, and verifies the resident zero-count island
 after tasks settle. That proves the actual publisher on the reference AVD, not
@@ -85,11 +90,13 @@ refresh enqueues a one-shot request. "Enabled" stores the opt-in, while "connect
 describes the current stream, and unrestricted battery settings do not imply either.
 The service observes the shared validated snapshot for its entire lifetime, so a
 polling result also redraws its owned notification instead of updating only the widget.
-It unregisters the observer on teardown. After the App session ends, a service that is
-still running ignores `task-progress` snapshots and does not update the widget cache;
-the periodic refresh or the next App session updates it later. A real HTTPS stream
-fixture must verify background changes separately from the disconnected
-promotion-policy fixture above.
+It unregisters the observer on teardown. After the App session ends, a running
+service continues calling `progressStore.save(..., replay = ...)` on incoming
+`task-progress` and `task-progress-snapshot` events to keep the cached state
+current and drive completion alerts; only immediate widget UI redraw
+(`TaskProgressWidgetUpdater.refreshAll`) is gated on `isAppRunning()`. A real
+HTTPS stream fixture must verify background changes separately from the
+disconnected promotion-policy fixture above.
 
 The system draws the island outline and animation. The public Android and Xiaomi
 contracts checked here expose no control for an outer RGB ring, a completion RGB
@@ -123,9 +130,17 @@ The client sends one ongoing task notification through two paths:
   missing result keys and exceptions fail closed, with a diagnostic reason.
 
 The foreground service owns the ongoing record while it is running; widget polling
-must not post another ongoing record beside it. When tasks settle, the completion
-record uses the same tag and ID as the per-turn task notification. Dismissing it
-suppresses that record until new activity, without disabling future task notices.
+must not post another ongoing record beside it. When tasks settle, completion
+records use device-scoped tags (`scopedTag(tag, deviceKey)`) with the shared task
+notification ID, `setOnlyAlertOnce(true)`, `VISIBILITY_PRIVATE`, and
+`setAutoCancel(true)` without a `deleteIntent`. When **Generic task reminders**
+(`generic_text`) is enabled, titles and bodies fall back to generic localized
+copy. Deduplication uses persisted per-device/per-turn completion records plus
+`replay_history` (populated with `replay = true` from background SSE
+`task-progress-snapshot`, foreground SSE `task-progress-snapshot`, and HTTP
+polling `GET /mobile-access/tasks` in Android `0.8.20`), without disabling future
+task notices. **iroh** devices are explicitly excluded from the island,
+background reminder service, foreground sync, and widget polling.
 
 Local focus payloads and Android Live Updates do not depend on MiPush. MiPush is a
 separate server-push integration and remains absent from this tree.

@@ -181,7 +181,7 @@ const hit = await action.evaluate(element => {
 if (!hit) throw new Error('Save target is obscured')
 ```
 
-A center hit is a starting point, not a substitute for edge taps, scrolling, focus or state checks. See [CONTRIBUTING](../CONTRIBUTING.md#select-behavior-checks) for launch and verification procedures.
+A center hit is a starting point, not a substitute for edge taps, scrolling, focus or state checks. See [CONTRIBUTING](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md#select-behavior-checks) for launch and verification procedures.
 
 ### Device follow-up
 

@@ -343,6 +343,27 @@ describe('mobile skill checks', () => {
     expect(failures.some(f => f.includes('AbortError'))).toBe(true)
   })
 
+  it('rejects brittle source line references while allowing symbol references and fenced examples', async () => {
+    const files = validFiles()
+    files['packages/mobile-skill/references/channels.md'] += [
+      '',
+      'Good: `src/frp.ts` (`start()`).',
+      '```text',
+      'src/plugin.ts:10',
+      '```',
+      '',
+    ].join('\n')
+    const okRoot = await fixture(files)
+    expect(await checker.validateMobileSkill(okRoot)).toEqual([])
+
+    files['packages/mobile-skill/references/channels.md'] += '\nBad inline: `src/plugin.ts:381`, bare src/frp.ts:520-525, src/plugin.ts:L42, ./src/a.ts#L10, and CJK 见 src/b.ts:9。\n'
+    const badRoot = await fixture(files)
+    const failures = await checker.validateMobileSkill(badRoot)
+    for (const expected of ['src/plugin.ts:381', 'src/frp.ts:520-525', 'src/plugin.ts:L42', './src/a.ts#L10', 'src/b.ts:9']) {
+      expect(failures.some(f => f.includes(`brittle source line reference "${expected}"`))).toBe(true)
+    }
+  })
+
   it('runs via CLI with --root', async () => {
     const root = await fixture(validFiles())
     const pass = spawnSync(process.execPath, [fileURLToPath(checkerUrl), '--root', root],

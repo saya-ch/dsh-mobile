@@ -146,6 +146,8 @@ platform.setColorized(true).build()   // 不满足时再试旧版要求的彩色
 | --- | --- |
 | `apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/XiaomiFocusNotification.kt` | 焦点权限缓存、`param_v2` 构造、图片 bundle |
 | `.../TaskProgressLiveUpdate.kt` | 常驻岛通知、完成通知、AOSP 装饰、摘要文案 |
+| `.../TaskNotificationPublisher.kt` | 网页桥接与后台服务共用的任务通知发布与渠道管理 |
+| `.../BackgroundTaskNotification.kt` | 设备作用域 tag、通用提醒文案、历史回放与完成去重判定 |
 | `.../TaskProgressForegroundSync.kt` | App 会话期间的原生事件流与快照轮询（15 秒兜底） |
 | `.../BackgroundNotificationService.kt` | 可选的常驻服务记录 7100 |
 | `.../TaskCompletionReadStore.kt` | 已读回执，决定「未读完成数」 |
@@ -156,11 +158,11 @@ platform.setColorized(true).build()   // 不满足时再试旧版要求的彩色
 
 - 7101：没有常驻服务时的独立任务岛记录；
 - 7100：后台提醒服务运行时的服务通知（岛被提升到这条记录上，避免重复）；
-- 完成通知：按 Session + turn 的 tag/id，与页面通知共用同一身份。
+- 完成通知：按 `device + Session + turn` 的设备作用域 tag（`BackgroundTaskNotification.scopedTag`）与统一通知 ID，由 `TaskProgressLiveUpdate` 与后台提醒（`BackgroundNotificationService` / `TaskNotificationPublisher`）共用去重与发布协调；设置 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`，支持 **通用任务提醒（Generic task reminders / `generic_text`）** 隐私选项；通过逐设备/逐轮次完成记录与 `replay_history`（Android `0.8.20` 起在后台/前台 SSE `task-progress-snapshot` 与 HTTP 轮询 `GET /mobile-access/tasks` 中写入）避免历史回放重复提醒。
 
 ### 4.3 岛策略
 
-App 会话存活、任务岛开关已启用且当前内容未被划掉时，就会显示任务岛；根任务状态只决定计数和摘要文字，没有快照时也会显示 `▶0   ✓0`。仅子代理运行、已结束的任务或只有连接状态都不单独创建会话。用户划掉后，相同内容不会因重复快照或重连再次出现，真实内容变化或重新开启开关才会恢复。
+App 会话存活、任务岛开关已启用、当前内容未被划掉且所选设备不是 **iroh** 时，就会显示任务岛（**iroh** 设备同时排除出后台提醒服务、前台同步与小组件轮询）；根任务状态只决定计数和摘要文字，没有快照时也会显示 `▶0   ✓0`。仅子代理运行、已结束的任务或只有连接状态都不单独创建会话。用户划掉后，相同内容不会因重复快照或重连再次出现，真实内容变化或重新开启开关才会恢复。
 
 ### 4.4 摘要文案
 

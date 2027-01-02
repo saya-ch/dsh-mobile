@@ -28,7 +28,7 @@ hostExecution:
 
 ## When an extension stops
 
-Open **Mobile Access** on the computer. An unavailable Worker appears under “Extensions need a restart”; choose its restart action and confirm. The card is shared across LAN, remote and diagnostics views. Ready Workers do not show the action. Recovery is explicit: no automatic restart, and no file edits are needed to trigger recovery.
+Open **Mobile Access** on the computer. An unavailable Worker appears under “An extension needs a restart”; choose its restart action and confirm. The card is shared across LAN, remote, diagnostics, devices and settings views. Ready Workers do not show the action. Recovery is explicit: no automatic restart, and no file edits are needed to trigger recovery.
 
 The invocation that triggered a deadline keeps its timeout result; other pending calls in that Worker receive `extension_host_unavailable`. Other runtime instances are not terminated together. A stream whose headers were already sent loses its connection; it cannot append a new JSON error after a partial body. Interrupted actions are never replayed. Check whether completed side effects require attention before restarting.
 

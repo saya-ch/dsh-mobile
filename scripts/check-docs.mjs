@@ -250,13 +250,28 @@ async function siteRoutesOf(root, errors) {
   // The generator writes bare urls such as `/changelog/`; the `/en/` prefix is added when the
   // bilingual site renders the English tree, so the English form has to be derived here rather
   // than expected inside the index. An explicit `en_path: null` marks a Chinese-only page.
+  const seenUrls = new Set()
   for (const entry of index?.docs ?? []) {
     const verifiedPath = typeof entry?.path === 'string' ? await verifyIndexedFile(entry.path) : undefined
     const verifiedEnPath = typeof entry?.en_path === 'string' ? await verifyIndexedFile(entry.en_path) : undefined
     if (typeof entry?.url !== 'string' || !entry.url.startsWith('/') || entry.url.startsWith('//')) continue
-    routes.set(routeKey(entry.url), verifiedPath !== undefined ? { file: verifiedPath } : {})
-    if (entry.en_path !== null) {
-      routes.set(routeKey(`/en${entry.url}`), verifiedEnPath !== undefined ? { file: verifiedEnPath } : {})
+    const canonical = routeKey(entry.url)
+    const englishCanonical = entry.en_path !== null ? routeKey(`/en${entry.url}`) : undefined
+    if (seenUrls.has(canonical)) {
+      errors.push({ file: 'docs/SITE_INDEX.json', line: 1, message: `Duplicate SITE_INDEX url: ${entry.url}` })
+    } else {
+      seenUrls.add(canonical)
+    }
+    if (englishCanonical !== undefined) {
+      if (seenUrls.has(englishCanonical)) {
+        errors.push({ file: 'docs/SITE_INDEX.json', line: 1, message: `Duplicate SITE_INDEX url: /en${entry.url}` })
+      } else {
+        seenUrls.add(englishCanonical)
+      }
+    }
+    routes.set(canonical, verifiedPath !== undefined ? { file: verifiedPath } : {})
+    if (englishCanonical !== undefined) {
+      routes.set(englishCanonical, verifiedEnPath !== undefined ? { file: verifiedEnPath } : {})
     }
   }
   return routes

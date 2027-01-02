@@ -90,7 +90,7 @@ The plugin does not build this crate on the user's machine. It downloads the pin
 
 `0.1.0-alpha.5` is the currently published pin (including strict `--relay-policy`, `dsh-mobile-iroh/1-drain`, opt-in `--relay-probes`, multi-relay failover quarantine, and `phone-sim` stdin `network-change`), superseding the previous published `0.1.0-alpha.3` pin. `0.1.0-alpha.4` was an unpublished intermediate (`--relay-fallback-n0`, in-place `network-change`) folded into `0.1.0-alpha.5`.
 
-Local and CI builds use `npm run build:iroh-host` (`scripts/build-iroh-host.mjs`), not the debug command above. It builds the release profile through `native/Cargo.toml`, copies the binary from `native/target/release` to `bin/` under its published name (`dsh-mobile-iroh-host-win32-x64.exe` or `dsh-mobile-iroh-host-linux-x64`), checks the executable header and prints `bytes`/`sha256` for the release manifest. CI runs the same script in the repository's `iroh host` job (`.github/workflows/ci.yml`).
+Local and CI builds use `npm run build:iroh-host` (`scripts/build-iroh-host.mjs`), not the debug command above. It builds the release profile through `native/Cargo.toml`, copies the binary from `native/target/release` to `bin/` under its published name (`dsh-mobile-iroh-host-win32-x64.exe`, `dsh-mobile-iroh-host-linux-x64`, `dsh-mobile-iroh-host-darwin-x64`, or `dsh-mobile-iroh-host-darwin-arm64`), checks the executable header and prints `bytes`/`sha256` for the release manifest. CI runs the same script in the repository's `iroh host` job (`.github/workflows/ci.yml`).
 
 ## Verification
 
