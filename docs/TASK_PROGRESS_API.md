@@ -109,6 +109,8 @@ stays `running` until teammates finish (and falls back to `idle` if the
   one rather than merge.
 - Consumer differences: Android `0.8.20` records `task-progress-snapshot` (on
   both background and foreground SSE streams) and `GET /mobile-access/tasks`
-  responses in `replay_history` so retained settled tasks do not re-alert;
-  Windows `BackgroundEventWatcher` consumes `task-notify` and `device-revoked`
-  only.
+  responses in `replay_history` for eligible succeeded root tasks (`state == DONE`
+  and `parentSessionId == null`) so those retained completions do not re-alert;
+  failed or cancelled tasks in an initial snapshot are not covered by
+  `replay_history`. Windows `BackgroundEventWatcher` consumes `task-notify` and
+  `device-revoked` only.

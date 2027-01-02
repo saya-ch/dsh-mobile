@@ -48,8 +48,7 @@ may produce only a completion alert. Check the task widget/progress state; the
 While the background service runs, its one notification (ID 7100) carries the
 Live Update; without the service, the standalone task record is ID 7101. While
 an App session is resident (island enabled, not dismissed, and non-iroh), ID 7100
-stays promoted as the resident zero-count island (`▶0   ✓0`) even with zero active
-tasks. It falls back to the ordinary quiet service notification (`VISIBILITY_SECRET`)
+stays promoted as the resident zero-count island (`▶0   ✓0` when the cached snapshot has no active, completed, or failed tasks; retained completed tasks still count toward `✓` and failed tasks appear as `✕`). It falls back to the ordinary quiet service notification (`VISIBILITY_SECRET`)
 only after the App session ends (or when the island is disabled, dismissed, an
 iroh device is selected, or the cached snapshot belongs to a different device).
 

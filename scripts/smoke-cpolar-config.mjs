@@ -32,7 +32,7 @@ function guideConfig(markdown) {
   assert.match(config, /stateFile: !!js dshHomePath\(/u)
   assert.match(config, /controlFile: !!js dshHomePath\(/u)
   assert.match(config, /initiallyEnabled: false/u)
-  assert.match(config, /cpolarSubdomain: your-reserved-name/u)
+  assert.match(config, /cpolarSubdomain: "your-reserved-name"/u)
   assert.match(config, /cpolarRegion: cn_vip/u)
   return config
 }
@@ -110,7 +110,7 @@ try {
   await stopDsh()
 
   // This is the original two-field example: DSH replaces config, not its keys.
-  await writeFile(patchFile, '- id: mobile-access\n  name: dsh-mobile\n  config:\n    cpolarSubdomain: your-reserved-name\n    cpolarRegion: cn_vip\n')
+  await writeFile(patchFile, '- id: mobile-access\n  name: dsh-mobile\n  config:\n    cpolarSubdomain: "your-reserved-name"\n    cpolarRegion: cn_vip\n')
   owner = launchDsh(root, home, dshBin)
   let negativeUrl
   try {

@@ -157,9 +157,10 @@ function validateAndroidDebugVersionDocs(
 
 function containsContributingToken(text: string, token: string): boolean {
   const escaped = escapeRegExp(token)
-  // Generic single-word npm scripts must appear as a command or code span so ordinary prose cannot pass.
+  // Generic single-word npm scripts must appear as a command (with exact script-name boundaries)
+  // or code span so ordinary prose and prefixed commands like `build:funnel-host` cannot pass.
   if (token === 'test' || token === 'build' || token === 'typecheck') {
-    return new RegExp(`(?:\\bnpm run ${escaped}\\b|\`${escaped}\`)`, 'u').test(text)
+    return new RegExp(`(?:(?<![A-Za-z0-9:._/-])npm run ${escaped}(?![A-Za-z0-9:._/-])|\`${escaped}\`)`, 'u').test(text)
   }
   return new RegExp(`(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_/-]|[:.][A-Za-z0-9_/-])`, 'u').test(text)
 }
@@ -247,6 +248,9 @@ function validateGovernanceWindowsRow(governance: string, workflow: string): str
   if (!workflow.includes("$version -match '-'")) {
     errors.push('.github/workflows/windows-release.yml: expected $version -match \'-\' prerelease rule')
   }
+  if (!/\$prereleaseFlag\s*=\s*if\s*\(\$isPrerelease\)\s*\{\s*'--prerelease'\s*\}\s*else\s*\{\s*'--prerelease=false'\s*\}/u.test(workflow)) {
+    errors.push('.github/workflows/windows-release.yml: expected $isPrerelease to map to --prerelease / --prerelease=false')
+  }
   for (const line of governance.split(/\r?\n/u)) {
     const trimmed = line.trim()
     if (!/^\|\s*Windows client\s*\|/iu.test(trimmed)) continue
@@ -261,10 +265,14 @@ function validateWindowsArchitectureLanguages(
   doc: string,
   docLabel: string,
   source: string,
+  pickerSource: string,
 ): string[] {
   const errors: string[] = []
   if (!source.includes('class InterfaceLanguages') || !/\bAll\s*=/u.test(source)) {
     errors.push('InterfaceLanguages.cs: expected InterfaceLanguages.All registry')
+  }
+  if (!pickerSource.includes('InterfaceLanguages.All')) {
+    errors.push('MainWindow.Language.cs: expected language picker to consume InterfaceLanguages.All')
   }
   if (!doc.includes('InterfaceLanguages.All')) {
     errors.push(`${docLabel}: must document registration in InterfaceLanguages.All`)
@@ -285,6 +293,8 @@ function validateLoopbackTunnelPortDocs(markdown: string, docLabel: string, mana
   let inCode = false
   let fenceChar = ''
   let fenceLen = 0
+  const unsafeProse = /\b(?:change|set)\s+(?:the\s+)?computer-side\s+`?localPort`?\s*(?:to|=)\s*`?(\d+)`?|(?:把|将)电脑端\s*`?localPort`?\s*(?:改成|设为|设置为)\s*`?(\d+)`?/giu
+  const negationBefore = /(?:do not|don't|never|not|不要把?|切勿把?)\s*(?:[^.;!。；！]{0,40})$/iu
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const fence = /^ {0,3}(?:>\s*)?(`{3,}|~{3,})(.*)$/u.exec(line)
@@ -301,14 +311,19 @@ function validateLoopbackTunnelPortDocs(markdown: string, docLabel: string, mana
     if (inCode) {
       const stripped = line.replace(/#.*$/u, '')
       const assigned = /\blocalPort\s*[:=]\s*(\d+)\b/iu.exec(stripped)
-      if (assigned?.[1] !== undefined && assigned[1] !== '3443') {
-        errors.push(`${docLabel}:${i + 1}: computer-side localPort must stay 3443, found ${assigned[1]}`)
+      // Reject the custom tunnel-port example (6000) while still allowing a non-default listenPort (e.g. 4443).
+      if (assigned?.[1] === '6000') {
+        errors.push(`${docLabel}:${i + 1}: computer-side localPort must not match custom tunnel port 6000`)
       }
       continue
     }
-    if (/\b(?:do not|don't|never)\b|不要|切勿/iu.test(line)) continue
-    if (/\b(?:change|set)\s+(?:the\s+)?computer-side\s+`?localPort`?\s*(?:to|=)\s*`?(?!3443\b)\d+`?|(?:把|将)电脑端\s*`?localPort`?\s*(?:改成|设为|设置为)\s*`?(?!3443\b)\d+`?/iu.test(line)) {
-      errors.push(`${docLabel}:${i + 1}: must not instruct setting computer-side localPort to a custom tunnel port`)
+    for (const match of line.matchAll(unsafeProse)) {
+      const port = match[1] ?? match[2]
+      if (port === '3443') continue
+      const prefix = line.slice(Math.max(0, match.index - 60), match.index)
+      const sameClause = prefix.split(/[.;!。；！]/u).at(-1) ?? ''
+      if (negationBefore.test(sameClause)) continue
+      errors.push(`${docLabel}:${i + 1}: must not instruct setting computer-side localPort to ${port}`)
     }
   }
   return errors
@@ -338,6 +353,8 @@ describe('documentation-to-source contract checks', () => {
   })
 
   it('ensures relative links inside npm-packaged docs stay inside package.json "files"', async () => {
+    // Root README*.md and apps/mobile/README*.md are intentionally excluded: GitHub-facing
+    // READMEs legitimately link repo-only files such as CONTRIBUTING.md and build.gradle.kts.
     const pkg = JSON.parse(await readFile(resolve(repoRoot, 'package.json'), 'utf8')) as { files: string[] }
     const packagedDocs = pkg.files.filter(entry => entry.startsWith('docs/') && entry.endsWith('.md'))
     const violations: Array<{ doc: string; raw: string; resolved: string }> = []
@@ -419,6 +436,9 @@ describe('documentation-to-source contract checks', () => {
     expect(validateContributingCoverage('Run the test suite and build the app.', {
       scripts: { verify: 'npm run test && npm run build' },
     })).toEqual(['build', 'test'])
+    expect(validateContributingCoverage('Run npm run build:funnel-host for sidecars.', {
+      scripts: { verify: 'npm run build' },
+    })).toEqual(['build'])
   })
 
   it('quotes cpolarSubdomain values in YAML examples across bilingual guides', async () => {
@@ -456,39 +476,53 @@ describe('documentation-to-source contract checks', () => {
   })
 
   it('keeps GOVERNANCE.md Windows track and ARCHITECTURE*.md language registration accurate', async () => {
-    const [governance, workflow, archZh, archEn, langSource] = await Promise.all([
+    const [governance, workflow, archZh, archEn, langSource, pickerSource] = await Promise.all([
       readFile(resolve(repoRoot, 'GOVERNANCE.md'), 'utf8'),
       readFile(resolve(repoRoot, '.github/workflows/windows-release.yml'), 'utf8'),
       readFile(resolve(repoRoot, 'apps/windows/ARCHITECTURE.md'), 'utf8'),
       readFile(resolve(repoRoot, 'apps/windows/ARCHITECTURE.en.md'), 'utf8'),
       readFile(resolve(repoRoot, 'apps/windows/DshMobile.Win/InterfaceLanguages.cs'), 'utf8'),
+      readFile(resolve(repoRoot, 'apps/windows/DshMobile.Win/MainWindow.Language.cs'), 'utf8'),
     ])
     expect(validateGovernanceWindowsRow(governance, workflow)).toEqual([])
-    expect(validateWindowsArchitectureLanguages(archZh, 'apps/windows/ARCHITECTURE.md', langSource)).toEqual([])
-    expect(validateWindowsArchitectureLanguages(archEn, 'apps/windows/ARCHITECTURE.en.md', langSource)).toEqual([])
+    expect(validateWindowsArchitectureLanguages(archZh, 'apps/windows/ARCHITECTURE.md', langSource, pickerSource)).toEqual([])
+    expect(validateWindowsArchitectureLanguages(archEn, 'apps/windows/ARCHITECTURE.en.md', langSource, pickerSource)).toEqual([])
 
     // Negative controls
     expect(validateGovernanceWindowsRow(
       '| Windows client | `windows-v<version>` | prerelease archive & installer. | ',
       workflow,
     )).toHaveLength(1)
+    expect(validateGovernanceWindowsRow(
+      governance,
+      workflow.replace("'--prerelease' } else { '--prerelease=false'", "'--prerelease=false' } else { '--prerelease'"),
+    )).toHaveLength(1)
     expect(validateWindowsArchitectureLanguages(
       'Adding a language requires no code changes.',
       'doc',
       langSource,
+      pickerSource,
     )).toHaveLength(2)
+    expect(validateWindowsArchitectureLanguages(
+      archEn,
+      'doc',
+      langSource,
+      '// picker stopped using registry',
+    )).toHaveLength(1)
   })
 
-  it('keeps LOOPBACK_TUNNEL guides from telling users to change computer-side localPort from 3443', async () => {
+  it('keeps LOOPBACK_TUNNEL guides from telling users to point computer-side localPort at custom tunnel port 6000', async () => {
     const managedSetup = await readFile(resolve(repoRoot, 'src/managed-setup.ts'), 'utf8')
     for (const file of ['docs/LOOPBACK_TUNNEL.md', 'docs/LOOPBACK_TUNNEL.en.md']) {
       const markdown = await readFile(resolve(repoRoot, file), 'utf8')
       expect(validateLoopbackTunnelPortDocs(markdown, file, managedSetup), file).toEqual([])
     }
 
-    // Negative controls (wrong port in TOML, alternate phrasing, and allowing explicit warnings/comments)
-    expect(validateLoopbackTunnelPortDocs('```toml\nlocalPort = 6001\n```\n', 'bad', managedSetup)).toHaveLength(1)
+    // Negative controls (wrong custom port, valid non-default listenPort, contradictory same-line clause, direct negation)
+    expect(validateLoopbackTunnelPortDocs('```toml\nlocalPort = 6000\n```\n', 'bad', managedSetup)).toHaveLength(1)
+    expect(validateLoopbackTunnelPortDocs('```toml\nlocalPort = 4443\n```\n', 'ok', managedSetup)).toEqual([])
     expect(validateLoopbackTunnelPortDocs('Set computer-side `localPort` = `6000`.', 'bad', managedSetup)).toHaveLength(1)
+    expect(validateLoopbackTunnelPortDocs('Never touch bindPort; change computer-side localPort to 6000.', 'bad', managedSetup)).toHaveLength(1)
     expect(validateLoopbackTunnelPortDocs('把电脑端 `localPort` 设为 `6000`。', 'bad', managedSetup)).toHaveLength(1)
     expect(validateLoopbackTunnelPortDocs('Do NOT set computer-side `localPort` to `6000`.', 'ok', managedSetup)).toEqual([])
     expect(validateLoopbackTunnelPortDocs('```toml\n# example: localPort = 6000\nlocalPort = 3443\n```\n', 'ok', managedSetup)).toEqual([])

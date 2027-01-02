@@ -156,14 +156,14 @@ bind_port = 3443
 4. In the Android app's **Local network** flow, paste that loopback link. The panel does not produce a loopback QR code — the QR code encodes the LAN address only and is useless here, because the phone is not on that LAN. The phone is not on this computer's LAN, so automatic discovery will not list it either; just use the link. The app treats the loopback address as a local-network entry. You can also open that link directly in the phone's browser.
 5. A browser shows a private-certificate warning on first visit; that is normal for the self-signed CA. Continue only after confirming the link came from your own computer. The app reads the CA from the gateway and checks it against the CA fingerprint represented by `instance` in the pairing code.
 
-From Termux you can first confirm the tunnel reaches the gateway:
+From Termux you can first confirm the tunnel reaches the gateway (if you customized **Tunnel port**, replace `3443` below with your phone-side visitor `bindPort`, such as `6000`):
 
 ```sh
 curl -fsS -k https://127.0.0.1:3443/mobile-access/health
 # Expect {"ok":true}; -k only skips certificate validation and does not prove the entry's identity
 ```
 
-Then confirm the certificate already covers the loopback name:
+Then confirm the certificate already covers the loopback name (again using your phone-side visitor `bindPort`):
 
 ```sh
 openssl s_client -connect 127.0.0.1:3443 </dev/null 2>/dev/null | openssl x509 -noout -text | grep -A1 'Subject Alternative Name'

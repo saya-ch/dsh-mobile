@@ -250,6 +250,9 @@ async function siteRoutesOf(root, errors) {
   // The generator writes bare urls such as `/changelog/`; the `/en/` prefix is added when the
   // bilingual site renders the English tree, so the English form has to be derived here rather
   // than expected inside the index. An explicit `en_path: null` marks a Chinese-only page.
+  // Do NOT pre-seed `seenUrls` with `staticSiteRoutes`: docs/SITE_INDEX.json intentionally
+  // declares entries such as `/guide/` and `/docs/` to bind those routes to backing files for
+  // fragment validation.
   const seenUrls = new Set()
   for (const entry of index?.docs ?? []) {
     const verifiedPath = typeof entry?.path === 'string' ? await verifyIndexedFile(entry.path) : undefined

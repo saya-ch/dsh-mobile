@@ -158,7 +158,7 @@ platform.setColorized(true).build()   // 不满足时再试旧版要求的彩色
 
 - 7101：没有常驻服务时的独立任务岛记录；
 - 7100：后台提醒服务运行时的服务通知（岛被提升到这条记录上，避免重复）；
-- 完成通知：按 `device + Session + turn` 的设备作用域 tag（`BackgroundTaskNotification.scopedTag`）与统一通知 ID，由 `TaskProgressLiveUpdate` 与后台提醒（`BackgroundNotificationService` / `TaskNotificationPublisher`）共用去重与发布协调；设置 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`，支持 **通用任务提醒（Generic task reminders / `generic_text`）** 隐私选项；通过逐设备/逐轮次完成记录与 `replay_history`（Android `0.8.20` 起在后台/前台 SSE `task-progress-snapshot` 与 HTTP 轮询 `GET /mobile-access/tasks` 中写入）避免历史回放重复提醒。
+- 完成通知：按 `device + Session + turn` 的设备作用域 tag（`BackgroundTaskNotification.scopedTag`）与统一通知 ID，由 `TaskProgressLiveUpdate` 与后台提醒（`BackgroundNotificationService` / `TaskNotificationPublisher`）共用去重与发布协调；设置 `setOnlyAlertOnce(true)` 与 `VISIBILITY_PRIVATE`，支持 **通用任务提醒（Generic task reminders / `generic_text`）** 隐私选项；通过逐设备/逐轮次完成记录与 `replay_history`（Android `0.8.20` 起在后台/前台 SSE `task-progress-snapshot` 与 HTTP 轮询 `GET /mobile-access/tasks` 中写入；仅标记符合条件的成功根任务 `state == DONE && parentSessionId == null`，首次快照中的失败或取消任务不在此去重保证内）避免历史回放重复提醒。
 
 ### 4.3 岛策略
 

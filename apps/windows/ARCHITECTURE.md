@@ -127,7 +127,7 @@ XAML 用 `{x:Static res:Strings.Key}` 绑定：键写错会导致编译失败。
 
 ## 持久化与便携边界
 
-- `Root = AppContext.BaseDirectory`；默认使用 `<install>\data\`，当程序目录不可写时，`AppDataPaths` 会回退到 `%LOCALAPPDATA%\DshMobile\data` 并把已有的 `settings.json` / `devices.json` 复制过去。数据目录存放 `devices.json`、`settings.json`、`client.log`（达到 2 MB 轮转出 `client.log.1`）与 WebView2 用户目录 `webview2/`。
+- `Root = AppContext.BaseDirectory`；默认使用 `<install>\data\`，当程序目录不可写时，`AppDataPaths` 会回退到 `%LOCALAPPDATA%\DshMobile\data`，并仅在目标文件尚不存在时复制已有的 `settings.json` / `devices.json`（复制失败会忽略错误并继续启动，原文件仍保留在安装目录）。数据目录存放 `devices.json`、`settings.json`、`client.log`（达到 2 MB 轮转出 `client.log.1`）与 WebView2 用户目录 `webview2/`。
 - `settings.json` 保存图标（`Icon`）、启动方式（`StartPage`）、主题（`Theme`）、界面语言（`Language`）、任务完成提醒开关（`BackgroundNotifications`）、崩溃上报开关（`CrashReportingEnabled`）和上次连接的电脑（`LastDeviceEndpointId`）；它是外壳偏好，不是信任数据，损坏或缺失时按默认值继续运行。
 - iroh 身份由 sidecar 强制存放于 `%USERPROFILE%\.dsh-mobile-win\iroh`（其私有目录 ACL 校验拒绝盘符根目录）。
 - sidecar 缓存于 `data/components/iroh/<version>/`，损坏或不匹配 pin 时删除重取，绝不启动未校验的二进制。

@@ -126,7 +126,7 @@ requires adding `Strings.<culture>.resx` **and** registering it in `InterfaceLan
 
 ## Persistence and portability
 
-- `Root = AppContext.BaseDirectory`; runtime data defaults to `<install>\data\`, and when the install directory is unwritable `AppDataPaths` falls back to `%LOCALAPPDATA%\DshMobile\data` (copying any existing `settings.json` / `devices.json` across). The active data folder holds `devices.json`, `settings.json`, `client.log` (rotated to `client.log.1` at 2 MB) and the WebView2 user-data folder `webview2/`.
+- `Root = AppContext.BaseDirectory`; runtime data defaults to `<install>\data\`, and when the install directory is unwritable `AppDataPaths` falls back to `%LOCALAPPDATA%\DshMobile\data`, copying `settings.json` / `devices.json` only when the destination file does not already exist (copy errors are ignored so startup continues and original files remain in the install folder). The active data folder holds `devices.json`, `settings.json`, `client.log` (rotated to `client.log.1` at 2 MB) and the WebView2 user-data folder `webview2/`.
 - `settings.json` carries the icon (`Icon`), start behaviour (`StartPage`), theme (`Theme`), interface language (`Language`), task-completion notice switch (`BackgroundNotifications`), crash reporting switch (`CrashReportingEnabled`) and the last connected computer (`LastDeviceEndpointId`). It is shell preference, not trust data: a damaged or missing file simply falls back to the defaults.
 - iroh identity is forced by the sidecar into `%USERPROFILE%\.dsh-mobile-win\iroh` (its private-directory ACL check rejects drive roots).
 - The sidecar cache lives under `data/components/iroh/<version>/`; a corrupt or mismatched cache is deleted and re-fetched, and an unverified binary is never launched.
